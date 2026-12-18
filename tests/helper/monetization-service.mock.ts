@@ -6,5 +6,5 @@ export const CreateMockMonetizationService =
     ({
       assertCanSendDrawing: jest.fn(),
       consumeDrawingQuota: jest.fn(),
-      getQuota: jest.fn(),
+      getUserQuota: jest.fn(),
     }) as unknown as jest.Mocked<MonetizationService>;
