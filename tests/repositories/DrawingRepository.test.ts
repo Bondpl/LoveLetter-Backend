@@ -2,10 +2,14 @@ jest.mock("@aws-sdk/s3-request-presigner", () => ({
   getSignedUrl: jest.fn(),
 }));
 jest.mock("../../src/util/s3Client", () => ({ s3Client: {} }));
+jest.mock("../../src/util/dataBaseConnector", () => ({
+  withTransaction: jest.fn(),
+}));
 
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { DrawingRepository } from "../../src/drawing/DrawingRepository";
 import { ErrorCode } from "../../src/util/appError";
+import { withTransaction } from "../../src/util/dataBaseConnector";
 import {
   AsPool,
   CreateMockPool,
@@ -86,6 +90,10 @@ describe("DrawingRepository", () => {
       if (sql.includes("FROM drawings")) return CreateQueryResult(drawingRows);
       return CreateQueryResult([]);
     });
+    // The transaction client is the same mock, so statements are recorded once.
+    (withTransaction as jest.Mock).mockImplementation(
+      async (callback: (tx: unknown) => unknown) => callback(mockPool),
+    );
     mockS3Client = CreateMockS3Client();
     mockS3Client.send.mockResolvedValue({ ContentLength: 1 });
     mockGetSignedUrl.mockResolvedValue(PRESIGNED_URL);
@@ -304,7 +312,7 @@ describe("DrawingRepository", () => {
         const result = await repository.confirmDrawing(DEFAULT_USER1_ID, FILE_KEY, IV);
 
         // Assert
-        expect(result).toStrictEqual({ partnerId: DEFAULT_USER2_ID });
+        expect(result).toStrictEqual({ partnerId: DEFAULT_USER2_ID, alreadyConfirmed: false });
       },
     );
 
@@ -321,7 +329,7 @@ describe("DrawingRepository", () => {
         const result = await repository.confirmDrawing(senderId, FILE_KEY, IV);
 
         // Assert
-        expect(result).toStrictEqual({ partnerId: expectedPartnerId });
+        expect(result).toStrictEqual({ partnerId: expectedPartnerId, alreadyConfirmed: false });
       },
     );
 
@@ -404,6 +412,30 @@ describe("DrawingRepository", () => {
         .catch((e) => e);
 
       // Assert
+      expect(mockPool.query).not.toHaveBeenCalledWith(
+        expect.stringContaining("INSERT INTO drawings"),
+        expect.anything(),
+      );
+    });
+  });
+
+  describe("confirmDrawing repeated for the same file", () => {
+    test("When the drawing is already stored then nothing is consumed or inserted", async () => {
+      // Arrange
+      drawingRows = [{}];
+      const beforeInsert = jest.fn();
+
+      // Act
+      const result = await repository.confirmDrawing(
+        DEFAULT_USER1_ID,
+        FILE_KEY,
+        IV,
+        beforeInsert,
+      );
+
+      // Assert
+      expect(result.alreadyConfirmed).toStrictEqual(true);
+      expect(beforeInsert).not.toHaveBeenCalled();
       expect(mockPool.query).not.toHaveBeenCalledWith(
         expect.stringContaining("INSERT INTO drawings"),
         expect.anything(),

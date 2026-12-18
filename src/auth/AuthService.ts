@@ -181,6 +181,11 @@ export class AuthService {
       partnerId!,
     );
 
-    return { isPaired: true, partnerPublicKey, pairId: pair.id };
+    return {
+      isPaired: true,
+      partnerPublicKey,
+      pairId: pair.id,
+      isPro: Boolean(pair.is_pro),
+    };
   }
 }

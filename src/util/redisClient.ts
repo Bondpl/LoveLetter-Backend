@@ -11,6 +11,13 @@ export const redisClient = new Redis(
 redisClient.on("connect", () => console.log("Redis connected"));
 redisClient.on("error", (err) => console.log("Redis Client Error", err));
 
+function createRedisStore() {
+  return new RedisStore({
+    sendCommand: (...args: string[]) =>
+      redisClient.call(args[0]!, ...args.slice(1)) as any,
+  });
+}
+
 export const drawingLimiter = rateLimit({
   windowMs: config.rateLimits.drawingWindowMs,
   max: config.rateLimits.drawingMax,
@@ -24,10 +31,23 @@ export const drawingLimiter = rateLimit({
   keyGenerator: (req: any) => {
     return req.userId;
   },
-  store: new RedisStore({
-    sendCommand: (...args: string[]) =>
-      redisClient.call(args[0]!, ...args.slice(1)) as any,
-  }),
+  store: createRedisStore(),
+});
+
+export const adRewardLimiter = rateLimit({
+  windowMs: config.rateLimits.adRewardWindowMs,
+  max: config.rateLimits.adRewardMax,
+  message: {
+    code: ErrorCode.RATE_LIMIT_EXCEEDED,
+    error: "Too many ad reward requests. Please try again later.",
+    status: 429,
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req: any) => {
+    return req.userId;
+  },
+  store: createRedisStore(),
 });
 
 export class DrawingCache {
@@ -90,8 +110,53 @@ export const authLimiter = rateLimit({
   },
   standardHeaders: true,
   legacyHeaders: false,
-  store: new RedisStore({
-    sendCommand: (...args: string[]) =>
-      redisClient.call(args[0]!, ...args.slice(1)) as any,
-  }),
+  store: createRedisStore(),
 });
+
+export class QuotaCache {
+  private static readonly SSV_TX_TTL_SEC = 24 * 60 * 60; // 24 hours
+
+  constructor(private redis: Redis) {}
+
+  getNextUtcMidnightIso(now = new Date()): string {
+    const next = new Date(
+      Date.UTC(
+        now.getUTCFullYear(),
+        now.getUTCMonth(),
+        now.getUTCDate() + 1,
+        0,
+        0,
+        0,
+        0,
+      ),
+    );
+    return next.toISOString();
+  }
+
+  async claimAdCooldown(userId: string, cooldownSec: number): Promise<boolean> {
+    if (cooldownSec <= 0) return true;
+    const res = await this.redis.set(
+      `quota:ad_cooldown:${userId}`,
+      "1",
+      "EX",
+      cooldownSec,
+      "NX",
+    );
+    return res === "OK";
+  }
+
+  async releaseAdCooldown(userId: string): Promise<void> {
+    await this.redis.del(`quota:ad_cooldown:${userId}`);
+  }
+
+  async claimSsvTransaction(transactionId: string): Promise<boolean> {
+    const res = await this.redis.set(
+      `quota:ssv_tx:${transactionId}`,
+      "1",
+      "EX",
+      QuotaCache.SSV_TX_TTL_SEC,
+      "NX",
+    );
+    return res === "OK";
+  }
+}
