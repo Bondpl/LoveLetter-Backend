@@ -1,19 +1,22 @@
 import { DrawingRepository } from "../drawing/DrawingRepository";
 import { NotificationService } from "../NotificationService";
-import { SaveFcmTokenInput } from "../types/requests";
+import { SaveFcmTokenInput, QuotaStatus } from "../types/requests";
 import { SignedUrl } from "../types/SignedUrl";
 import { Drawing } from "../types/Drawing";
 import { AppError, ErrorCode } from "../util/appError";
 import { DrawingCache } from "../util/redisClient";
+import { MonetizationService } from "../monetization/MonetizationService";
 
 export class DrawingService {
   constructor(
     private drawingRepository: DrawingRepository,
     private notificationService: NotificationService,
     private drawingCache: DrawingCache,
+    private monetizationService: MonetizationService,
   ) {}
 
   async addNewDrawing(senderId: string): Promise<SignedUrl> {
+    await this.monetizationService.assertCanSendDrawing(senderId);
     const signedUrl = await this.drawingRepository.sendSignedUrl(senderId);
     return signedUrl;
   }
@@ -22,17 +25,21 @@ export class DrawingService {
     senderId: string,
     fileKey: string,
     iv: string,
-  ): Promise<void> {
-    const { partnerId } = await this.drawingRepository.confirmDrawing(
-      senderId,
-      fileKey,
-      iv,
-    );
+  ): Promise<QuotaStatus> {
+    const { partnerId, alreadyConfirmed } =
+      await this.drawingRepository.confirmDrawing(senderId, fileKey, iv, (tx) =>
+        this.monetizationService.consumeDrawingQuota(senderId, tx),
+      );
 
-    if (!partnerId) return;
+    if (partnerId) {
+      await this.drawingCache.clearDrawing(partnerId);
+      // A repeated confirmation must not push the partner again.
+      if (!alreadyConfirmed) {
+        await this.notificationService.notifyPartnerIfTokenExists(partnerId);
+      }
+    }
 
-    await this.drawingCache.clearDrawing(partnerId);
-    await this.notificationService.notifyPartnerIfTokenExists(partnerId);
+    return this.monetizationService.getUserQuota(senderId);
   }
 
   async getNewDrawing(userId: string): Promise<Drawing | null> {

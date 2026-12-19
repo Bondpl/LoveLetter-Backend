@@ -1,12 +1,8 @@
-import { Pool } from "pg";
 import { getMessaging } from "firebase-admin/messaging";
+import { NotificationRepository } from "./notification/NotificationRepository";
 
 export class NotificationService {
-  private pool: Pool;
-
-  constructor(pool: Pool) {
-    this.pool = pool;
-  }
+  constructor(private notificationRepository: NotificationRepository) {}
 
   private async sendDataMessage(
     token: string,
@@ -31,10 +27,7 @@ export class NotificationService {
       ) {
         console.log(`Removing invalid token from DB: ${token}`);
         try {
-          await this.pool.query(
-            "UPDATE users SET fcm_token = NULL WHERE fcm_token = $1",
-            [token],
-          );
+          await this.notificationRepository.removeFCMToken(token);
         } catch (dbErr) {
           console.error("Failed to remove invalid token from DB:", dbErr);
         }
@@ -85,29 +78,30 @@ export class NotificationService {
     });
   }
 
-  async saveFCMToken(userId: string, fcmToken: string): Promise<void> {
-    await this.pool.query(
-      `UPDATE users SET fcm_token = NULL WHERE fcm_token = $1 AND id != $2`,
-      [fcmToken, userId],
-    );
+  async notifyPartnerProUnlocked(
+    partnerId: string,
+    pairId: string,
+  ): Promise<void> {
+    const token = await this.getFCMToken(partnerId);
+    if (!token) return;
 
-    await this.pool.query(`UPDATE users SET fcm_token = $2 WHERE id = $1`, [
-      userId,
-      fcmToken,
-    ]);
+    await this.sendDataMessage(token, {
+      type: "PRO_UNLOCKED",
+      title: "LoveLetter PRO",
+      body: "Your partner unlocked LoveLetter PRO for both of you!",
+      pairId,
+    });
+  }
+
+  async saveFCMToken(userId: string, fcmToken: string): Promise<void> {
+    await this.notificationRepository.saveFCMToken(userId, fcmToken);
   }
 
   async getFCMToken(userId: string): Promise<string | null> {
-    const result = await this.pool.query(
-      `SELECT fcm_token FROM users WHERE id = $1`,
-      [userId],
-    );
-    return result.rows.length > 0 ? result.rows[0].fcm_token : null;
+    return this.notificationRepository.getFCMToken(userId);
   }
 
   async clearFCMToken(userId: string): Promise<void> {
-    await this.pool.query(`UPDATE users SET fcm_token = NULL WHERE id = $1`, [
-      userId,
-    ]);
+    await this.notificationRepository.clearFCMToken(userId);
   }
 }

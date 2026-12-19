@@ -6,24 +6,19 @@ import express, {
 } from "express";
 import helmet from "helmet";
 import { initializeApp, cert } from "firebase-admin/app";
-import { DrawingRepository } from "./drawing/DrawingRepository";
 import { pool } from "./util/dataBaseConnector";
 import { s3Client } from "./util/s3Client";
 import {
   drawingLimiter,
-  DrawingCache,
+  adRewardLimiter,
   redisClient,
-  TokenCache,
   authLimiter,
 } from "./util/redisClient";
 import { readyMiddleware } from "./middleware/auth";
 import { FcmTokenBody } from "./types/FcmTokenRequest";
 import "./types/Auth";
-import { NotificationService } from "./NotificationService";
-import { DrawingService } from "./drawing/DrawingService";
-import { AuthRepository } from "./auth/AuthRepository";
-import { AuthService } from "./auth/AuthService";
 import { CleanupService } from "./cleanup/CleanupService";
+import { authService, drawingService, monetizationService } from "./container";
 import { AppError, ErrorCode } from "./util/appError";
 import { config } from "./config";
 
@@ -65,26 +60,7 @@ app.get("/health", async (_req, res) => {
   }
 });
 
-const drawingCache = new DrawingCache(redisClient);
-const tokenCache = new TokenCache(redisClient);
 const port = process.env.PORT ? parseInt(process.env.PORT) : 8080;
-
-const drawingRepository = new DrawingRepository(pool, s3Client);
-const notificationService = new NotificationService(pool);
-
-const drawingService = new DrawingService(
-  drawingRepository,
-  notificationService,
-  drawingCache,
-);
-
-const authRepository = new AuthRepository(pool);
-const authService = new AuthService(
-  authRepository,
-  tokenCache,
-  notificationService,
-  drawingCache,
-);
 const requireAuth = readyMiddleware(authService);
 
 const cleanupService = new CleanupService(pool, s3Client);
@@ -149,8 +125,12 @@ app.post("/api/drawings/confirm", requireAuth, async (req, res) => {
     throw new AppError(ErrorCode.VALIDATION_ERROR, "iv is required", 400);
   }
 
-  await drawingService.confirmUploadDrawingAndNotify(senderId, filekey, iv);
-  res.status(200).json({ message: "Upload confirmed." });
+  const quota = await drawingService.confirmUploadDrawingAndNotify(
+    senderId,
+    filekey,
+    iv,
+  );
+  res.status(200).json({ message: "Upload confirmed.", quota });
 });
 
 app.get("/api/drawings", requireAuth, async (req, res) => {
@@ -169,6 +149,50 @@ app.post("/api/fcm-token", requireAuth, async (req, res) => {
 
   await drawingService.saveFcmToken({ userId, token: fcmToken });
   res.status(200).json({ message: "FCM token saved successfully" });
+});
+
+app.get("/api/quota", requireAuth, async (req, res) => {
+  const userId = req.userId!;
+  const quota = await monetizationService.getUserQuota(userId);
+  res.status(200).json(quota);
+});
+
+app.post("/api/ads/reward", requireAuth, adRewardLimiter, async (req, res) => {
+  const userId = req.userId!;
+  const quota = await monetizationService.claimClientAdReward(userId);
+  res.status(200).json({ message: "Ad reward granted.", quota });
+});
+
+app.get("/api/ads/ssv", async (req, res) => {
+  await monetizationService.handleAdMobSsvCallback(req.originalUrl);
+  res.status(200).json({ message: "SSV reward processed." });
+});
+
+app.post("/api/purchases/verify", requireAuth, async (req, res) => {
+  const userId = req.userId!;
+  const { purchaseToken, productId } = req.body ?? {};
+
+  if (!purchaseToken || typeof purchaseToken !== "string") {
+    throw new AppError(
+      ErrorCode.VALIDATION_ERROR,
+      "purchaseToken is required",
+      400,
+    );
+  }
+  if (!productId || typeof productId !== "string") {
+    throw new AppError(
+      ErrorCode.VALIDATION_ERROR,
+      "productId is required",
+      400,
+    );
+  }
+
+  const result = await monetizationService.verifyAndActivatePro(
+    userId,
+    purchaseToken,
+    productId,
+  );
+  res.status(200).json(result);
 });
 
 app.use((err: any, req: Request, res: Response, next: NextFunction) => {
@@ -204,10 +228,9 @@ app.use((err: any, req: Request, res: Response, next: NextFunction) => {
 
   if (status >= 500) {
     console.error(`[${new Date().toISOString()}] Internal Server Error:`, err);
-    const message =
-      config.isProduction
-        ? "Internal server error"
-        : err.message || "Internal server error";
+    const message = config.isProduction
+      ? "Internal server error"
+      : err.message || "Internal server error";
     return res.status(status).json({
       code: ErrorCode.INTERNAL_ERROR,
       error: message,

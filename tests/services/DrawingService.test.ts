@@ -20,8 +20,14 @@ const SIGNED_URL: SignedUrl = {
   S3URL: "https://bucket.example/upload",
   filekey: FILE_KEY,
 };
-const CACHED_DRAWING: Drawing = { imageUrl: "https://cdn/cached.png", iv: "iv-cached" };
-const STORED_DRAWING: Drawing = { imageUrl: "https://cdn/stored.png", iv: "iv-stored" };
+const CACHED_DRAWING: Drawing = {
+  imageUrl: "https://cdn/cached.png",
+  iv: "iv-cached",
+};
+const STORED_DRAWING: Drawing = {
+  imageUrl: "https://cdn/stored.png",
+  iv: "iv-stored",
+};
 
 describe("DrawingService", () => {
   let service: DrawingService;
@@ -39,12 +45,13 @@ describe("DrawingService", () => {
     mockMonetizationService = CreateMockMonetizationService();
 
     mockMonetizationService.assertCanSendDrawing.mockResolvedValue(undefined);
-    mockMonetizationService.getQuota.mockResolvedValue(
+    mockMonetizationService.getUserQuota.mockResolvedValue(
       CreateDefaultQuotaStatus(),
     );
     mockDrawingRepository.sendSignedUrl.mockResolvedValue(SIGNED_URL);
     mockDrawingRepository.confirmDrawing.mockResolvedValue({
       partnerId: PARTNER_ID,
+      alreadyConfirmed: false,
     });
     mockDrawingRepository.getLatestDrawing.mockResolvedValue(STORED_DRAWING);
     mockDrawingCache.getLatestDrawing.mockResolvedValue(null);
@@ -82,7 +89,9 @@ describe("DrawingService", () => {
         "No drawings left today",
         403,
       );
-      mockMonetizationService.assertCanSendDrawing.mockRejectedValue(quotaError);
+      mockMonetizationService.assertCanSendDrawing.mockRejectedValue(
+        quotaError,
+      );
 
       // Act
       const error = await service.addNewDrawing(SENDER_ID).catch((e) => e);
@@ -111,7 +120,7 @@ describe("DrawingService", () => {
       const quota = CreateDefaultQuotaStatus();
       quota.dailyFreeUsed = 1;
       quota.freeRemaining = 1;
-      mockMonetizationService.getQuota.mockResolvedValue(quota);
+      mockMonetizationService.getUserQuota.mockResolvedValue(quota);
 
       // Act
       const result = await service.confirmUploadDrawingAndNotify(
@@ -128,8 +137,8 @@ describe("DrawingService", () => {
       // Arrange
       mockDrawingRepository.confirmDrawing.mockImplementation(
         async (_senderId, _fileKey, _iv, beforeInsert) => {
-          await beforeInsert?.();
-          return { partnerId: PARTNER_ID };
+          await beforeInsert?.({} as never);
+          return { partnerId: PARTNER_ID, alreadyConfirmed: false };
         },
       );
 
@@ -139,7 +148,24 @@ describe("DrawingService", () => {
       // Assert
       expect(mockMonetizationService.consumeDrawingQuota).toHaveBeenCalledWith(
         SENDER_ID,
+        {},
       );
+    });
+
+    test("When the upload was already confirmed then the partner is not notified again", async () => {
+      // Arrange
+      mockDrawingRepository.confirmDrawing.mockResolvedValue({
+        partnerId: PARTNER_ID,
+        alreadyConfirmed: true,
+      });
+
+      // Act
+      await service.confirmUploadDrawingAndNotify(SENDER_ID, FILE_KEY, IV);
+
+      // Assert
+      expect(
+        mockNotificationService.notifyPartnerIfTokenExists,
+      ).not.toHaveBeenCalled();
     });
 
     test("When upload is confirmed then the cached drawing of the partner is cleared", async () => {
@@ -281,7 +307,10 @@ describe("DrawingService", () => {
       "When token is %p then FCM_TOKEN_REQUIRED error with status 400 is thrown",
       async (missingToken) => {
         // Arrange
-        const input = { userId: SENDER_ID, token: missingToken as unknown as string };
+        const input = {
+          userId: SENDER_ID,
+          token: missingToken as unknown as string,
+        };
 
         // Act
         const error = await service.saveFcmToken(input).catch((e) => e);

@@ -1,0 +1,166 @@
+import { Pool, PoolClient } from "pg";
+import { withTransaction } from "../util/dataBaseConnector";
+
+export interface ActivePairProStatus {
+  pairId: string;
+  isPaired: boolean;
+  isPro: boolean;
+  partnerId: string | null;
+}
+
+export interface UserQuotaState {
+  dailyFreeUsed: number;
+  adCredits: number;
+  isPro: boolean;
+}
+
+export class MonetizationRepository {
+  constructor(private pool: Pool) {}
+
+  async getActivePairForUser(
+    userId: string,
+    db: Pool | PoolClient = this.pool,
+  ): Promise<ActivePairProStatus | null> {
+    const result = await db.query(
+      `SELECT id, user1_id, user2_id, is_pro
+       FROM pairs
+       WHERE (user1_id = $1 OR user2_id = $1) AND is_active = TRUE
+       LIMIT 1`,
+      [userId],
+    );
+
+    if (result.rows.length === 0) {
+      return null;
+    }
+
+    const row = result.rows[0];
+    const partnerId =
+      row.user1_id === userId ? row.user2_id : row.user1_id;
+
+    return {
+      pairId: row.id,
+      isPaired: Boolean(row.user2_id),
+      isPro: Boolean(row.is_pro),
+      partnerId: partnerId ?? null,
+    };
+  }
+
+  async getUserQuotaState(
+    userId: string,
+    db: Pool | PoolClient = this.pool,
+  ): Promise<UserQuotaState> {
+    const result = await db.query(
+      `SELECT
+         CASE
+           WHEN u.daily_sends_date = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::DATE
+           THEN u.daily_sends_count
+           ELSE 0
+         END AS daily_free_used,
+         u.ad_credits,
+         COALESCE(p.is_pro, FALSE) AS is_pro
+       FROM users u
+       LEFT JOIN pairs p
+         ON (p.user1_id = u.id OR p.user2_id = u.id) AND p.is_active = TRUE
+       WHERE u.id = $1
+       LIMIT 1`,
+      [userId],
+    );
+
+    if (result.rows.length === 0) {
+      return { dailyFreeUsed: 0, adCredits: 0, isPro: false };
+    }
+
+    const row = result.rows[0];
+    return {
+      dailyFreeUsed: Math.max(0, Number(row.daily_free_used) || 0),
+      adCredits: Math.max(0, Number(row.ad_credits) || 0),
+      isPro: Boolean(row.is_pro),
+    };
+  }
+
+  async consumeOneSend(
+    userId: string,
+    dailyLimit: number,
+    db: Pool | PoolClient = this.pool,
+  ): Promise<boolean> {
+    const result = await db.query(
+      `UPDATE users
+       SET
+         daily_sends_count = CASE
+           WHEN (CASE WHEN daily_sends_date = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::DATE THEN daily_sends_count ELSE 0 END) < $2
+           THEN (CASE WHEN daily_sends_date = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::DATE THEN daily_sends_count ELSE 0 END) + 1
+           ELSE (CASE WHEN daily_sends_date = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::DATE THEN daily_sends_count ELSE 0 END)
+         END,
+         daily_sends_date = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::DATE,
+         ad_credits = CASE
+           WHEN (CASE WHEN daily_sends_date = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::DATE THEN daily_sends_count ELSE 0 END) < $2
+           THEN ad_credits
+           ELSE ad_credits - 1
+         END
+       WHERE id = $1
+         AND (
+           (CASE WHEN daily_sends_date = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::DATE THEN daily_sends_count ELSE 0 END) < $2
+           OR ad_credits > 0
+         )
+       RETURNING id`,
+      [userId, dailyLimit],
+    );
+
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  async grantAdReward(
+    userId: string,
+    amount: number,
+    maxDailyRewards: number,
+  ): Promise<boolean> {
+    const result = await this.pool.query(
+      `UPDATE users
+       SET
+         daily_ad_rewards_count = (CASE WHEN daily_ad_rewards_date = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::DATE THEN daily_ad_rewards_count ELSE 0 END) + $2,
+         daily_ad_rewards_date = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::DATE,
+         ad_credits = ad_credits + $2
+       WHERE id = $1
+         AND (CASE WHEN daily_ad_rewards_date = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::DATE THEN daily_ad_rewards_count ELSE 0 END) + $2 <= $3
+       RETURNING id`,
+      [userId, amount, maxDailyRewards],
+    );
+
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  async activateProForPair(
+    pairId: string,
+    productId: string,
+    purchaseToken: string,
+    userId: string,
+  ): Promise<void> {
+    await withTransaction(async (tx) => {
+      // One token grants PRO to one pair only: take it away from the previous
+      // pair, unless that pair has another purchase of its own.
+      await tx.query(
+        `UPDATE pairs SET is_pro = FALSE
+         WHERE id = (SELECT pair_id FROM purchases WHERE purchase_token = $1 FOR UPDATE)
+           AND id <> $2
+           AND NOT EXISTS (
+             SELECT 1 FROM purchases
+             WHERE pair_id = pairs.id AND purchase_token <> $1
+           )`,
+        [purchaseToken, pairId],
+      );
+
+      await tx.query(
+        `INSERT INTO purchases (purchase_token, pair_id, product_id, purchased_by_user_id)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (purchase_token) DO UPDATE
+           SET pair_id = EXCLUDED.pair_id,
+               product_id = EXCLUDED.product_id,
+               purchased_by_user_id = EXCLUDED.purchased_by_user_id,
+               updated_at = CURRENT_TIMESTAMP`,
+        [purchaseToken, pairId, productId, userId],
+      );
+
+      await tx.query(`UPDATE pairs SET is_pro = TRUE WHERE id = $1`, [pairId]);
+    });
+  }
+}

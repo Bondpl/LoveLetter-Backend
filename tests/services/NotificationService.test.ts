@@ -4,6 +4,7 @@ jest.mock("firebase-admin/messaging", () => ({
 
 import { getMessaging } from "firebase-admin/messaging";
 import { NotificationService } from "../../src/NotificationService";
+import { NotificationRepository } from "../../src/notification/NotificationRepository";
 import {
   AsPool,
   CreateMockPool,
@@ -45,7 +46,9 @@ describe("NotificationService", () => {
         : CreateQueryResult([]),
     );
 
-    service = new NotificationService(AsPool(mockPool));
+    service = new NotificationService(
+      new NotificationRepository(AsPool(mockPool)),
+    );
   });
 
   describe("notifyPartnerIfTokenExists", () => {

@@ -19,7 +19,24 @@ export interface PairRow {
   user2_id: string | null;
   pair_code: string;
   is_active: boolean;
+  is_pro: boolean;
   created_at: Date;
+}
+
+export interface QuotaStatus {
+  isPro: boolean;
+  dailyFreeLimit: number;
+  dailyFreeUsed: number;
+  freeRemaining: number;
+  adCredits: number;
+  canSend: boolean;
+  nextFreeResetAt: string;
+}
+
+export interface VerifyPurchaseResponse {
+  isPro: boolean;
+  productId: string;
+  pairId: string;
 }
 
 export interface AnonymousAuthResponse {

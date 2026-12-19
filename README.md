@@ -107,8 +107,8 @@ All protected endpoints require `Authorization: Bearer <JWT_TOKEN>`.
    Create `.env.local` in the project root with your credentials (see [Environment Variables](#environment-variables)).
 
 3. **Run database migrations:**
-   Initialize database schema using `database/init.sql`.
-
+   `database/init.sql` initializes a new (empty) database. The `migrate` service then runs every file from `database/migrations/` in name order on each start.
+   
 4. **Start in development mode (hot-reload):**
    ```bash
    npm run dev
