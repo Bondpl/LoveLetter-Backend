@@ -19,6 +19,7 @@ import {
   ssvLimiter,
 } from "./util/redisClient";
 import { readyMiddleware } from "./middleware/auth";
+import { requireInternalSecret } from "./middleware/internalAuth";
 import { FcmTokenBody } from "./types/FcmTokenRequest";
 import "./types/Auth";
 import { CleanupService } from "./cleanup/CleanupService";
@@ -201,6 +202,17 @@ app.post("/api/purchases/verify", requireAuth, purchaseLimiter, async (req, res)
   );
   res.status(200).json(result);
 });
+
+// Called by Cloud Scheduler (wakes Cloud Run from zero). The work must finish
+// before the response: after it the instance may be put to sleep.
+app.post(
+  "/internal/voided-purchases/sync",
+  requireInternalSecret,
+  async (_req, res) => {
+    const result = await monetizationService.syncVoidedPurchases();
+    res.status(200).json(result);
+  },
+);
 
 app.use((err: any, req: Request, res: Response, next: NextFunction) => {
   if (res.headersSent) {

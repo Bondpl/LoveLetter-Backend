@@ -93,6 +93,18 @@ export class NotificationService {
     });
   }
 
+  async notifyProRevoked(userId: string, pairId: string): Promise<void> {
+    const token = await this.getFCMToken(userId);
+    if (!token) return;
+
+    await this.sendDataMessage(token, {
+      type: "PRO_REVOKED",
+      title: "LoveLetter PRO",
+      body: "LoveLetter PRO was removed because the purchase was refunded.",
+      pairId,
+    });
+  }
+
   async saveFCMToken(userId: string, fcmToken: string): Promise<void> {
     await this.notificationRepository.saveFCMToken(userId, fcmToken);
   }

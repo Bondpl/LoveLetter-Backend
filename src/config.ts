@@ -60,5 +60,16 @@ export const config = {
     googlePlayServiceAccountJson: process.env.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON || "",
     devAllowUnverifiedPurchases:
       !isProduction && process.env.DEV_ALLOW_UNVERIFIED_PURCHASES === "true",
+    // How far back the voided purchases sync looks (Google keeps 30 days).
+    // A window wider than the scheduler interval makes a missed run harmless.
+    voidedLookbackDays: Math.min(
+      30,
+      Math.max(1, parseIntEnv("VOIDED_PURCHASES_LOOKBACK_DAYS", 7)),
+    ),
+  },
+  internal: {
+    // Shared secret for endpoints called by Cloud Scheduler (header x-internal-secret).
+    // Empty = internal endpoints are disabled.
+    secret: process.env.INTERNAL_API_SECRET || "",
   },
 };

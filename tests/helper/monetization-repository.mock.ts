@@ -8,4 +8,5 @@ export const CreateMockMonetizationRepository =
       consumeOneSend: jest.fn(),
       grantAdReward: jest.fn(),
       activateProForPair: jest.fn(),
+      revokeVoidedPurchase: jest.fn(),
     }) as unknown as jest.Mocked<MonetizationRepository>;
