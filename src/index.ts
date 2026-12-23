@@ -72,7 +72,6 @@ const requireAuth = express.Router();
 requireAuth.use(readyMiddleware(authService), userLimiter);
 
 const cleanupService = new CleanupService(pool, s3Client);
-cleanupService.startScheduler();
 
 app.post("/api/auth/anonymous", authLimiter, async (req, res) => {
   const { publicKey } = req.body ?? {};
@@ -176,32 +175,37 @@ app.get("/api/ads/ssv", ssvLimiter, async (req, res) => {
   res.status(200).json({ message: "SSV reward processed." });
 });
 
-app.post("/api/purchases/verify", requireAuth, purchaseLimiter, async (req, res) => {
-  const userId = req.userId!;
-  const { purchaseToken, productId } = req.body ?? {};
+app.post(
+  "/api/purchases/verify",
+  requireAuth,
+  purchaseLimiter,
+  async (req, res) => {
+    const userId = req.userId!;
+    const { purchaseToken, productId } = req.body ?? {};
 
-  if (!purchaseToken || typeof purchaseToken !== "string") {
-    throw new AppError(
-      ErrorCode.VALIDATION_ERROR,
-      "purchaseToken is required",
-      400,
-    );
-  }
-  if (!productId || typeof productId !== "string") {
-    throw new AppError(
-      ErrorCode.VALIDATION_ERROR,
-      "productId is required",
-      400,
-    );
-  }
+    if (!purchaseToken || typeof purchaseToken !== "string") {
+      throw new AppError(
+        ErrorCode.VALIDATION_ERROR,
+        "purchaseToken is required",
+        400,
+      );
+    }
+    if (!productId || typeof productId !== "string") {
+      throw new AppError(
+        ErrorCode.VALIDATION_ERROR,
+        "productId is required",
+        400,
+      );
+    }
 
-  const result = await monetizationService.verifyAndActivatePro(
-    userId,
-    purchaseToken,
-    productId,
-  );
-  res.status(200).json(result);
-});
+    const result = await monetizationService.verifyAndActivatePro(
+      userId,
+      purchaseToken,
+      productId,
+    );
+    res.status(200).json(result);
+  },
+);
 
 // Called by Cloud Scheduler (wakes Cloud Run from zero). The work must finish
 // before the response: after it the instance may be put to sleep.
@@ -213,6 +217,17 @@ app.post(
     res.status(200).json(result);
   },
 );
+
+// Cleanup on a real schedule instead of relying on the in-process timer, which
+// only fires while a Cloud Run instance happens to be alive. Awaited on purpose.
+app.post("/internal/cleanup", requireInternalSecret, async (_req, res) => {
+  const outcome = await cleanupService.runCleanup();
+  if (outcome === "failed") {
+    // 5xx makes Cloud Scheduler retry; the cleanup itself is idempotent.
+    throw new AppError(ErrorCode.INTERNAL_ERROR, "Cleanup failed", 500);
+  }
+  res.status(200).json({ status: outcome });
+});
 
 app.use((err: any, req: Request, res: Response, next: NextFunction) => {
   if (res.headersSent) {

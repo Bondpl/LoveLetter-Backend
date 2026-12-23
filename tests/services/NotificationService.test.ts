@@ -139,6 +139,39 @@ describe("NotificationService", () => {
     });
   });
 
+  describe("notifyProRevoked", () => {
+    test("When user has a token then a pro revoked push is sent to it", async () => {
+      // Arrange
+      // (default mocks from beforeEach)
+
+      // Act
+      await service.notifyProRevoked(USER_ID, PAIR_ID);
+
+      // Assert
+      expect(mockSend).toHaveBeenCalledWith({
+        token: FCM_TOKEN,
+        android: { priority: "high" },
+        data: {
+          type: "PRO_REVOKED",
+          title: "LoveLetter PRO",
+          body: "LoveLetter PRO was removed because the purchase was refunded.",
+          pairId: PAIR_ID,
+        },
+      });
+    });
+
+    test("When user has no token then no push is sent", async () => {
+      // Arrange
+      storedToken = null;
+
+      // Act
+      await service.notifyProRevoked(USER_ID, PAIR_ID);
+
+      // Assert
+      expect(mockSend).not.toHaveBeenCalled();
+    });
+  });
+
   describe("when the partner has no token", () => {
     test.each([
       [

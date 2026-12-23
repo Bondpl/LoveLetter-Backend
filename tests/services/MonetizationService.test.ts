@@ -30,6 +30,12 @@ const ACCESS_TOKEN_REFRESH_MARGIN_SEC = 60;
 const SSV_KEY_ID = "3335741209";
 const SSV_KEYS_TTL_MS = 12 * HOUR_MS;
 const TRANSACTION_ID = "transaction-0001";
+const VOIDED_LOOKBACK_DAYS = 7;
+const DAY_MS = 24 * HOUR_MS;
+const VOIDED_TOKEN_1 = "voided-token-1";
+const VOIDED_TOKEN_2 = "voided-token-2";
+const VOIDED_TOKEN_3 = "voided-token-3";
+const NEXT_PAGE_TOKEN = "next-page-token";
 
 const ADMOB_KEYS_URL =
   "https://www.gstatic.com/admob/reward/verifier-keys.json";
@@ -60,6 +66,7 @@ const testConfig = {
   googlePlayPackageName: PACKAGE_NAME,
   googlePlayServiceAccountJson: serviceAccountJson,
   devAllowUnverifiedPurchases: false,
+  voidedLookbackDays: VOIDED_LOOKBACK_DAYS,
 };
 
 const toBase64Url = (value: Buffer): string =>
@@ -113,6 +120,9 @@ describe("MonetizationService", () => {
   let purchaseStatus: number;
   let purchaseBody: unknown;
   let acknowledgeStatus: number;
+  let voidedStatus: number;
+  let voidedPages: unknown[];
+  let voidedCalls: number;
   const originalConfig = { ...config.monetization };
   const originalFetch = global.fetch;
 
@@ -130,7 +140,13 @@ describe("MonetizationService", () => {
     purchaseStatus = 200;
     purchaseBody = { purchaseState: 0, acknowledgementState: 1 };
     acknowledgeStatus = 200;
+    voidedStatus = 200;
+    voidedPages = [{ voidedPurchases: [] }];
+    voidedCalls = 0;
     mockFetch = jest.fn(async (url: string) => {
+      if (url.includes("/purchases/voidedpurchases")) {
+        return createResponse(voidedStatus, voidedPages[voidedCalls++] ?? {});
+      }
       if (url === ADMOB_KEYS_URL) {
         return createResponse(keysStatus, {
           keys: [{ keyId: Number(SSV_KEY_ID), pem: ssvPublicKeyPem }],
@@ -177,6 +193,11 @@ describe("MonetizationService", () => {
     mockNotificationService.notifyPartnerProUnlocked.mockResolvedValue(
       undefined,
     );
+    mockRepository.revokeVoidedPurchase.mockResolvedValue({
+      pairId: PAIR_ID,
+      userIds: [USER_ID, PARTNER_ID],
+    });
+    mockNotificationService.notifyProRevoked.mockResolvedValue(undefined);
 
     service = new MonetizationService(
       mockRepository,
@@ -1166,6 +1187,234 @@ describe("MonetizationService", () => {
         // Assert
         expect(countFetchCalls(GOOGLE_TOKEN_URL)).toStrictEqual(2);
       });
+    });
+  });
+
+  describe("syncVoidedPurchases", () => {
+    const voidedCallUrl = (callIndex = 0): URL => {
+      const calls = mockFetch.mock.calls.filter(([calledUrl]) =>
+        String(calledUrl).includes("/purchases/voidedpurchases"),
+      );
+      return new URL(String(calls[callIndex]![0]));
+    };
+
+    test("When Google lists voided purchases then each purchase token is revoked in the repository", async () => {
+      // Arrange
+      voidedPages = [
+        {
+          voidedPurchases: [
+            { purchaseToken: VOIDED_TOKEN_1 },
+            { purchaseToken: VOIDED_TOKEN_2 },
+          ],
+        },
+      ];
+
+      // Act
+      await service.syncVoidedPurchases();
+
+      // Assert
+      expect(
+        mockRepository.revokeVoidedPurchase.mock.calls.map(([token]) => token),
+      ).toStrictEqual([VOIDED_TOKEN_1, VOIDED_TOKEN_2]);
+    });
+
+    test("When Google lists nothing then the repository is not touched", async () => {
+      // Arrange
+      voidedPages = [{}];
+
+      // Act
+      const result = await service.syncVoidedPurchases();
+
+      // Assert
+      expect(result).toStrictEqual({ checked: 0, revoked: 0, failed: 0 });
+      expect(mockRepository.revokeVoidedPurchase).not.toHaveBeenCalled();
+    });
+
+    test("When a list entry has no purchase token then it is ignored", async () => {
+      // Arrange
+      voidedPages = [
+        { voidedPurchases: [{}, { purchaseToken: VOIDED_TOKEN_1 }] },
+      ];
+
+      // Act
+      const result = await service.syncVoidedPurchases();
+
+      // Assert
+      expect(result.checked).toStrictEqual(1);
+    });
+
+    test("When a purchase is revoked then both members of the pair get the push", async () => {
+      // Arrange
+      voidedPages = [{ voidedPurchases: [{ purchaseToken: VOIDED_TOKEN_1 }] }];
+
+      // Act
+      await service.syncVoidedPurchases();
+
+      // Assert
+      expect(
+        mockNotificationService.notifyProRevoked.mock.calls,
+      ).toStrictEqual([
+        [USER_ID, PAIR_ID],
+        [PARTNER_ID, PAIR_ID],
+      ]);
+    });
+
+    test("When the repository changed nothing then nobody is notified", async () => {
+      // Arrange
+      voidedPages = [{ voidedPurchases: [{ purchaseToken: VOIDED_TOKEN_1 }] }];
+      mockRepository.revokeVoidedPurchase.mockResolvedValue(null);
+
+      // Act
+      const result = await service.syncVoidedPurchases();
+
+      // Assert
+      expect(result).toStrictEqual({ checked: 1, revoked: 0, failed: 0 });
+      expect(mockNotificationService.notifyProRevoked).not.toHaveBeenCalled();
+    });
+
+    test("When one purchase fails to revoke then the others are still processed", async () => {
+      // Arrange
+      voidedPages = [
+        {
+          voidedPurchases: [
+            { purchaseToken: VOIDED_TOKEN_1 },
+            { purchaseToken: VOIDED_TOKEN_2 },
+            { purchaseToken: VOIDED_TOKEN_3 },
+          ],
+        },
+      ];
+      mockRepository.revokeVoidedPurchase.mockRejectedValueOnce(
+        new Error("database unavailable"),
+      );
+
+      // Act
+      const result = await service.syncVoidedPurchases();
+
+      // Assert
+      expect(result).toStrictEqual({ checked: 3, revoked: 2, failed: 1 });
+    });
+
+    test("When a push fails then the purchase stays revoked and the other member is still notified", async () => {
+      // Arrange
+      voidedPages = [{ voidedPurchases: [{ purchaseToken: VOIDED_TOKEN_1 }] }];
+      mockNotificationService.notifyProRevoked.mockRejectedValueOnce(
+        new Error("fcm unavailable"),
+      );
+
+      // Act
+      const result = await service.syncVoidedPurchases();
+
+      // Assert
+      expect(result).toStrictEqual({ checked: 1, revoked: 1, failed: 0 });
+      expect(mockNotificationService.notifyProRevoked).toHaveBeenCalledTimes(2);
+    });
+
+    test("When Google returns a next page token then the next page is requested with it", async () => {
+      // Arrange
+      voidedPages = [
+        {
+          voidedPurchases: [{ purchaseToken: VOIDED_TOKEN_1 }],
+          tokenPagination: { nextPageToken: NEXT_PAGE_TOKEN },
+        },
+        { voidedPurchases: [{ purchaseToken: VOIDED_TOKEN_2 }] },
+      ];
+
+      // Act
+      const result = await service.syncVoidedPurchases();
+
+      // Assert
+      expect(voidedCallUrl(1).searchParams.get("token")).toStrictEqual(
+        NEXT_PAGE_TOKEN,
+      );
+      expect(result.checked).toStrictEqual(2);
+    });
+
+    test("When Google keeps returning a next page token then the paging stops at the page limit", async () => {
+      // Arrange
+      const endlessPage = {
+        voidedPurchases: [{ purchaseToken: VOIDED_TOKEN_1 }],
+        tokenPagination: { nextPageToken: NEXT_PAGE_TOKEN },
+      };
+      voidedPages = Array.from({ length: 100 }, () => endlessPage);
+
+      // Act
+      await service.syncVoidedPurchases();
+
+      // Assert
+      expect(voidedCalls).toStrictEqual(20);
+    });
+
+    test("When the list is requested then it covers the lookback window of one-time purchases", async () => {
+      // Arrange
+      // (default mocks from beforeEach)
+
+      // Act
+      await service.syncVoidedPurchases();
+
+      // Assert
+      const params = voidedCallUrl().searchParams;
+      expect({
+        startTime: params.get("startTime"),
+        endTime: params.get("endTime"),
+        type: params.get("type"),
+        token: params.get("token"),
+      }).toStrictEqual({
+        startTime: String(FROZEN_NOW_MS - VOIDED_LOOKBACK_DAYS * DAY_MS),
+        endTime: String(FROZEN_NOW_MS),
+        type: "0",
+        token: null,
+      });
+    });
+
+    test("When the list is requested then the Google access token is sent", async () => {
+      // Arrange
+      // (default mocks from beforeEach)
+
+      // Act
+      await service.syncVoidedPurchases();
+
+      // Assert
+      const voidedCall = mockFetch.mock.calls.find(([calledUrl]) =>
+        String(calledUrl).includes("/purchases/voidedpurchases"),
+      )!;
+      expect(voidedCall[1].headers).toStrictEqual({
+        Authorization: `Bearer ${ACCESS_TOKEN}`,
+      });
+    });
+
+    test("When Google rejects the list request then PURCHASE_VERIFICATION_FAILED error with status 502 is thrown", async () => {
+      // Arrange
+      voidedStatus = 500;
+
+      // Act
+      const error = await service.syncVoidedPurchases().catch((e) => e);
+
+      // Assert
+      expect(error.code).toStrictEqual(ErrorCode.PURCHASE_VERIFICATION_FAILED);
+      expect(error.status).toStrictEqual(502);
+    });
+
+    test("When Google rejects the list request then nothing is revoked", async () => {
+      // Arrange
+      voidedStatus = 500;
+
+      // Act
+      await service.syncVoidedPurchases().catch((e) => e);
+
+      // Assert
+      expect(mockRepository.revokeVoidedPurchase).not.toHaveBeenCalled();
+    });
+
+    test("When Google Play is not configured then BILLING_NOT_CONFIGURED error with status 503 is thrown", async () => {
+      // Arrange
+      config.monetization.googlePlayServiceAccountJson = "";
+
+      // Act
+      const error = await service.syncVoidedPurchases().catch((e) => e);
+
+      // Assert
+      expect(error.code).toStrictEqual(ErrorCode.BILLING_NOT_CONFIGURED);
+      expect(error.status).toStrictEqual(503);
     });
   });
 });

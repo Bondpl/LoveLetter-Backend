@@ -313,6 +313,45 @@ describe("CleanupService", () => {
       expect(mockPool.query).toHaveBeenCalledWith(
         expect.stringContaining("DELETE FROM users"));
     });
+
+    test("When cleanup finishes without errors then completed is returned", async () => {
+      // Arrange
+      // (default mocks from beforeEach)
+
+      // Act
+      const outcome = await service.runCleanup();
+
+      // Assert
+      expect(outcome).toStrictEqual("completed");
+    });
+
+    test("When cleanup fails then failed is returned instead of an exception", async () => {
+      // Arrange
+      mockPool.query.mockRejectedValue(new Error("syntax error"));
+
+      // Act
+      const outcome = await service.runCleanup();
+
+      // Assert
+      expect(outcome).toStrictEqual("failed");
+    });
+
+    test("When another cleanup is still running then skipped is returned", async () => {
+      // Arrange
+      let release: () => void = () => {};
+      mockPool.query.mockImplementationOnce(
+        () => new Promise((resolve) => (release = () => resolve(CreateQueryResult([])))),
+      );
+      const firstRun = service.runCleanup();
+
+      // Act
+      const outcome = await service.runCleanup();
+
+      // Assert
+      expect(outcome).toStrictEqual("skipped");
+      release();
+      await firstRun;
+    });
   });
 
   describe("startScheduler", () => {
