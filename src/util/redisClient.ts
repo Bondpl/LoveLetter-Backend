@@ -11,8 +11,11 @@ export const redisClient = new Redis(
 redisClient.on("connect", () => console.log("Redis connected"));
 redisClient.on("error", (err) => console.log("Redis Client Error", err));
 
-function createRedisStore() {
+// Every limiter needs its own prefix: with the shared default prefix, limiters
+// keyed by the same userId would count against one another.
+function createRedisStore(prefix: string) {
   return new RedisStore({
+    prefix: `rl:${prefix}:`,
     sendCommand: (...args: string[]) =>
       redisClient.call(args[0]!, ...args.slice(1)) as any,
   });
@@ -31,7 +34,7 @@ export const drawingLimiter = rateLimit({
   keyGenerator: (req: any) => {
     return req.userId;
   },
-  store: createRedisStore(),
+  store: createRedisStore("drawing"),
 });
 
 export const adRewardLimiter = rateLimit({
@@ -47,7 +50,68 @@ export const adRewardLimiter = rateLimit({
   keyGenerator: (req: any) => {
     return req.userId;
   },
-  store: createRedisStore(),
+  store: createRedisStore("ad-reward"),
+});
+
+// Per-IP safety net in front of every route, including unauthenticated ones.
+export const globalLimiter = rateLimit({
+  windowMs: config.rateLimits.globalWindowMs,
+  max: config.rateLimits.globalMax,
+  message: {
+    code: ErrorCode.RATE_LIMIT_EXCEEDED,
+    error: "Too many requests. Please try again later.",
+    status: 429,
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: (req: any) => req.path === "/health",
+  store: createRedisStore("global"),
+});
+
+// Per-user limit for every authenticated route (runs after the JWT check).
+export const userLimiter = rateLimit({
+  windowMs: config.rateLimits.userWindowMs,
+  max: config.rateLimits.userMax,
+  message: {
+    code: ErrorCode.RATE_LIMIT_EXCEEDED,
+    error: "Too many requests. Please slow down.",
+    status: 429,
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req: any) => {
+    return req.userId;
+  },
+  store: createRedisStore("user"),
+});
+
+export const purchaseLimiter = rateLimit({
+  windowMs: config.rateLimits.purchaseWindowMs,
+  max: config.rateLimits.purchaseMax,
+  message: {
+    code: ErrorCode.RATE_LIMIT_EXCEEDED,
+    error: "Too many purchase verification requests. Please try again later.",
+    status: 429,
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req: any) => {
+    return req.userId;
+  },
+  store: createRedisStore("purchase"),
+});
+
+export const ssvLimiter = rateLimit({
+  windowMs: config.rateLimits.ssvWindowMs,
+  max: config.rateLimits.ssvMax,
+  message: {
+    code: ErrorCode.RATE_LIMIT_EXCEEDED,
+    error: "Too many requests.",
+    status: 429,
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+  store: createRedisStore("ssv"),
 });
 
 export class DrawingCache {
@@ -66,7 +130,7 @@ export class DrawingCache {
 
   async saveLatestDrawing(userId: string, drawing: Drawing): Promise<void> {
     const key = this.getPartnerDrawingKey(userId);
-    await this.redis.set(key, JSON.stringify(drawing), "EX", 259200);
+    await this.redis.set(key, JSON.stringify(drawing), "EX", 3600);
   }
   async clearDrawing(userId: string) {
     const key = this.getPartnerDrawingKey(userId);
@@ -110,7 +174,7 @@ export const authLimiter = rateLimit({
   },
   standardHeaders: true,
   legacyHeaders: false,
-  store: createRedisStore(),
+  store: createRedisStore("auth"),
 });
 
 export class QuotaCache {

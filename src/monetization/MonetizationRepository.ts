@@ -8,6 +8,12 @@ export interface ActivePairProStatus {
   partnerId: string | null;
 }
 
+export interface RevokedPro {
+  pairId: string;
+  // Both members of the pair: they all lose PRO, not only the buyer.
+  userIds: string[];
+}
+
 export interface UserQuotaState {
   dailyFreeUsed: number;
   adCredits: number;
@@ -145,6 +151,7 @@ export class MonetizationRepository {
            AND NOT EXISTS (
              SELECT 1 FROM purchases
              WHERE pair_id = pairs.id AND purchase_token <> $1
+               AND voided_at IS NULL
            )`,
         [purchaseToken, pairId],
       );
@@ -156,11 +163,56 @@ export class MonetizationRepository {
            SET pair_id = EXCLUDED.pair_id,
                product_id = EXCLUDED.product_id,
                purchased_by_user_id = EXCLUDED.purchased_by_user_id,
+               voided_at = NULL,
                updated_at = CURRENT_TIMESTAMP`,
         [purchaseToken, pairId, productId, userId],
       );
 
       await tx.query(`UPDATE pairs SET is_pro = TRUE WHERE id = $1`, [pairId]);
+    });
+  }
+
+  /**
+   * Marks the purchase as voided and takes PRO away from its pair, unless the
+   * pair still has another purchase that was not voided.
+   *
+   * Returns null when nothing changed: unknown token, token already voided,
+   * purchase detached from any pair, or the pair keeps PRO thanks to another
+   * purchase. Only a non-null result means "tell the pair".
+   */
+  async revokeVoidedPurchase(purchaseToken: string): Promise<RevokedPro | null> {
+    return withTransaction(async (tx) => {
+      const voided = await tx.query(
+        `UPDATE purchases
+         SET voided_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+         WHERE purchase_token = $1 AND voided_at IS NULL
+         RETURNING pair_id`,
+        [purchaseToken],
+      );
+      if (voided.rows.length === 0 || !voided.rows[0].pair_id) {
+        return null;
+      }
+
+      const pair = await tx.query(
+        `UPDATE pairs SET is_pro = FALSE
+         WHERE id = $1
+           AND is_pro = TRUE
+           AND NOT EXISTS (
+             SELECT 1 FROM purchases
+             WHERE pair_id = pairs.id AND voided_at IS NULL
+           )
+         RETURNING id, user1_id, user2_id`,
+        [voided.rows[0].pair_id],
+      );
+      if (pair.rows.length === 0) {
+        return null;
+      }
+
+      const { id, user1_id, user2_id } = pair.rows[0];
+      return {
+        pairId: id,
+        userIds: [user1_id, user2_id].filter(Boolean),
+      };
     });
   }
 }

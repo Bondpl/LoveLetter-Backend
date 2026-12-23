@@ -412,5 +412,159 @@ describe("MonetizationRepository", () => {
         expect.anything(),
       );
     });
+
+    test("When a token is activated again then its voided mark is cleared", async () => {
+      // Arrange
+      // (default mocks from beforeEach)
+
+      // Act
+      await repository.activateProForPair(
+        DEFAULT_PAIR_ID,
+        PRODUCT_ID,
+        PURCHASE_TOKEN,
+        DEFAULT_USER1_ID,
+      );
+
+      // Assert
+      expect(mockTx.query).toHaveBeenCalledWith(
+        expect.stringContaining("voided_at = NULL"),
+        [PURCHASE_TOKEN, DEFAULT_PAIR_ID, PRODUCT_ID, DEFAULT_USER1_ID],
+      );
+    });
+  });
+
+  describe("revokeVoidedPurchase", () => {
+    let voidedRows: unknown[];
+    let pairRows: unknown[];
+
+    beforeEach(() => {
+      voidedRows = [{ pair_id: DEFAULT_PAIR_ID }];
+      pairRows = [
+        {
+          id: DEFAULT_PAIR_ID,
+          user1_id: DEFAULT_USER1_ID,
+          user2_id: DEFAULT_USER2_ID,
+        },
+      ];
+      mockTx.query.mockImplementation(async (sql: string) => {
+        if (sql.includes("UPDATE purchases")) return CreateQueryResult(voidedRows);
+        if (sql.includes("UPDATE pairs")) return CreateQueryResult(pairRows);
+        return CreateQueryResult([]);
+      });
+    });
+
+    test("When the purchase is voided then both members of the pair are returned", async () => {
+      // Arrange
+      // (default mocks from beforeEach)
+
+      // Act
+      const result = await repository.revokeVoidedPurchase(PURCHASE_TOKEN);
+
+      // Assert
+      expect(result).toStrictEqual({
+        pairId: DEFAULT_PAIR_ID,
+        userIds: [DEFAULT_USER1_ID, DEFAULT_USER2_ID],
+      });
+    });
+
+    test("When the pair has only one member then only that member is returned", async () => {
+      // Arrange
+      pairRows = [
+        { id: DEFAULT_PAIR_ID, user1_id: DEFAULT_USER1_ID, user2_id: null },
+      ];
+
+      // Act
+      const result = await repository.revokeVoidedPurchase(PURCHASE_TOKEN);
+
+      // Assert
+      expect(result?.userIds).toStrictEqual([DEFAULT_USER1_ID]);
+    });
+
+    test("When the purchase is voided then only a not yet voided purchase is marked", async () => {
+      // Arrange
+      // (default mocks from beforeEach)
+
+      // Act
+      await repository.revokeVoidedPurchase(PURCHASE_TOKEN);
+
+      // Assert
+      expect(mockTx.query).toHaveBeenNthCalledWith(
+        1,
+        expect.stringMatching(/voided_at = CURRENT_TIMESTAMP[\s\S]*voided_at IS NULL/),
+        [PURCHASE_TOKEN],
+      );
+    });
+
+    test("When the purchase is voided then the pair loses pro unless it has another valid purchase", async () => {
+      // Arrange
+      // (default mocks from beforeEach)
+
+      // Act
+      await repository.revokeVoidedPurchase(PURCHASE_TOKEN);
+
+      // Assert
+      expect(mockTx.query).toHaveBeenNthCalledWith(
+        2,
+        expect.stringMatching(
+          /is_pro = FALSE[\s\S]*NOT EXISTS[\s\S]*voided_at IS NULL/,
+        ),
+        [DEFAULT_PAIR_ID],
+      );
+    });
+
+    test("When the token is unknown or already voided then null is returned", async () => {
+      // Arrange
+      voidedRows = [];
+
+      // Act
+      const result = await repository.revokeVoidedPurchase(PURCHASE_TOKEN);
+
+      // Assert
+      expect(result).toBeNull();
+    });
+
+    test("When the token is unknown or already voided then the pair is not touched", async () => {
+      // Arrange
+      voidedRows = [];
+
+      // Act
+      await repository.revokeVoidedPurchase(PURCHASE_TOKEN);
+
+      // Assert
+      expect(mockTx.query).toHaveBeenCalledTimes(1);
+    });
+
+    test("When the purchase is not attached to a pair then null is returned", async () => {
+      // Arrange
+      voidedRows = [{ pair_id: null }];
+
+      // Act
+      const result = await repository.revokeVoidedPurchase(PURCHASE_TOKEN);
+
+      // Assert
+      expect(result).toBeNull();
+    });
+
+    test("When the pair keeps pro thanks to another purchase then null is returned", async () => {
+      // Arrange
+      pairRows = [];
+
+      // Act
+      const result = await repository.revokeVoidedPurchase(PURCHASE_TOKEN);
+
+      // Assert
+      expect(result).toBeNull();
+    });
+
+    test("When the purchase is voided then the pool is not used outside the transaction", async () => {
+      // Arrange
+      // (default mocks from beforeEach)
+
+      // Act
+      await repository.revokeVoidedPurchase(PURCHASE_TOKEN);
+
+      // Assert
+      expect(mockPool.query).not.toHaveBeenCalled();
+    });
   });
 });

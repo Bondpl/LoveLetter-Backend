@@ -7,6 +7,7 @@ export const CreateMockNotificationService =
       notifyPartnerJoined: jest.fn(),
       notifyPartnerDisconnect: jest.fn(),
       notifyPartnerProUnlocked: jest.fn(),
+      notifyProRevoked: jest.fn(),
       saveFCMToken: jest.fn(),
       getFCMToken: jest.fn(),
       clearFCMToken: jest.fn(),

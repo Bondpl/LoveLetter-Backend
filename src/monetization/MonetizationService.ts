@@ -37,6 +37,22 @@ interface GoogleProductPurchase {
   acknowledgementState?: AcknowledgementState;
 }
 
+interface GoogleVoidedPurchasesPage {
+  voidedPurchases?: Array<{ purchaseToken?: string }>;
+  tokenPagination?: { nextPageToken?: string };
+}
+
+export interface VoidedSyncResult {
+  checked: number;
+  revoked: number;
+  failed: number;
+}
+
+const VOIDED_PURCHASES_MAX_RESULTS = 1000;
+// Guards against a runaway loop if Google keeps returning a next page token.
+const VOIDED_PURCHASES_MAX_PAGES = 20;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 export class MonetizationService {
   private ssvKeyCache: Map<string, crypto.KeyObject> = new Map();
   private ssvKeysFetchedAt = 0;
@@ -284,6 +300,98 @@ export class MonetizationService {
       productId: trimmedProductId,
       pairId: pair.pairId,
     };
+  }
+
+  /**
+   * Asks Google for purchases refunded / charged back in the lookback window and
+   * takes PRO away from the pairs that bought them. Safe to run repeatedly:
+   * a purchase that is already voided in the database is skipped.
+   */
+  async syncVoidedPurchases(): Promise<VoidedSyncResult> {
+    const purchaseTokens = await this.fetchVoidedPurchaseTokens();
+    const result: VoidedSyncResult = {
+      checked: purchaseTokens.length,
+      revoked: 0,
+      failed: 0,
+    };
+
+    for (const purchaseToken of purchaseTokens) {
+      try {
+        const revoked =
+          await this.monetizationRepository.revokeVoidedPurchase(purchaseToken);
+        if (!revoked) continue;
+
+        result.revoked++;
+        // The database is already updated: a push failure must not undo it.
+        for (const userId of revoked.userIds) {
+          try {
+            await this.notificationService.notifyProRevoked(
+              userId,
+              revoked.pairId,
+            );
+          } catch (err) {
+            console.error("Failed to send PRO_REVOKED push:", err);
+          }
+        }
+      } catch (err) {
+        // One bad purchase must not block the rest; the next run retries it.
+        result.failed++;
+        console.error("Failed to revoke voided purchase:", err);
+      }
+    }
+
+    return result;
+  }
+
+  private async fetchVoidedPurchaseTokens(): Promise<string[]> {
+    const accessToken = await this.getGoogleAccessToken();
+    const packageName = encodeURIComponent(
+      config.monetization.googlePlayPackageName,
+    );
+    const baseUrl = `https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${packageName}/purchases/voidedpurchases`;
+
+    const endTime = Date.now();
+    const startTime =
+      endTime - config.monetization.voidedLookbackDays * DAY_MS;
+
+    const purchaseTokens: string[] = [];
+    let pageToken: string | undefined;
+
+    for (let page = 0; page < VOIDED_PURCHASES_MAX_PAGES; page++) {
+      const params = new URLSearchParams({
+        startTime: String(startTime),
+        endTime: String(endTime),
+        maxResults: String(VOIDED_PURCHASES_MAX_RESULTS),
+        // 0 = one-time purchases only (PRO is a one-time product).
+        type: "0",
+      });
+      if (pageToken) params.set("token", pageToken);
+
+      const res = await fetch(`${baseUrl}?${params.toString()}`, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+
+      if (!res.ok) {
+        const errText = await res.text();
+        console.error("Google Play voided purchases request failed:", errText);
+        throw new AppError(
+          ErrorCode.PURCHASE_VERIFICATION_FAILED,
+          "Could not fetch voided purchases from Google Play",
+          502,
+        );
+      }
+
+      const body = (await res.json()) as GoogleVoidedPurchasesPage;
+      for (const entry of body.voidedPurchases ?? []) {
+        if (entry.purchaseToken) purchaseTokens.push(entry.purchaseToken);
+      }
+
+      pageToken = body.tokenPagination?.nextPageToken;
+      if (!pageToken) break;
+    }
+
+    return purchaseTokens;
   }
 
   private async getAdMobPublicKey(

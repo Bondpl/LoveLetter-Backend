@@ -13,8 +13,13 @@ import {
   adRewardLimiter,
   redisClient,
   authLimiter,
+  globalLimiter,
+  userLimiter,
+  purchaseLimiter,
+  ssvLimiter,
 } from "./util/redisClient";
 import { readyMiddleware } from "./middleware/auth";
+import { requireInternalSecret } from "./middleware/internalAuth";
 import { FcmTokenBody } from "./types/FcmTokenRequest";
 import "./types/Auth";
 import { CleanupService } from "./cleanup/CleanupService";
@@ -46,6 +51,7 @@ if (process.env.FIREBASE_CREDENTIALS) {
 const app = express();
 app.set("trust proxy", 1);
 app.use(helmet());
+app.use(globalLimiter);
 app.use(express.json());
 
 app.get("/health", async (_req, res) => {
@@ -61,7 +67,9 @@ app.get("/health", async (_req, res) => {
 });
 
 const port = process.env.PORT ? parseInt(process.env.PORT) : 8080;
-const requireAuth = readyMiddleware(authService);
+// JWT check first, then the per-user limit (needs req.userId).
+const requireAuth = express.Router();
+requireAuth.use(readyMiddleware(authService), userLimiter);
 
 const cleanupService = new CleanupService(pool, s3Client);
 cleanupService.startScheduler();
@@ -163,12 +171,12 @@ app.post("/api/ads/reward", requireAuth, adRewardLimiter, async (req, res) => {
   res.status(200).json({ message: "Ad reward granted.", quota });
 });
 
-app.get("/api/ads/ssv", async (req, res) => {
+app.get("/api/ads/ssv", ssvLimiter, async (req, res) => {
   await monetizationService.handleAdMobSsvCallback(req.originalUrl);
   res.status(200).json({ message: "SSV reward processed." });
 });
 
-app.post("/api/purchases/verify", requireAuth, async (req, res) => {
+app.post("/api/purchases/verify", requireAuth, purchaseLimiter, async (req, res) => {
   const userId = req.userId!;
   const { purchaseToken, productId } = req.body ?? {};
 
@@ -194,6 +202,17 @@ app.post("/api/purchases/verify", requireAuth, async (req, res) => {
   );
   res.status(200).json(result);
 });
+
+// Called by Cloud Scheduler (wakes Cloud Run from zero). The work must finish
+// before the response: after it the instance may be put to sleep.
+app.post(
+  "/internal/voided-purchases/sync",
+  requireInternalSecret,
+  async (_req, res) => {
+    const result = await monetizationService.syncVoidedPurchases();
+    res.status(200).json(result);
+  },
+);
 
 app.use((err: any, req: Request, res: Response, next: NextFunction) => {
   if (res.headersSent) {
