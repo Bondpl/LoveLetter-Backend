@@ -25,6 +25,30 @@ export const config = {
     // Ad reward requests (/api/ads/reward)
     adRewardMax: isProduction ? 10 : 60,
     adRewardWindowMs: 15 * 60 * 1000, // 15 minutes
+
+    // Global safety net for every request, per IP (all endpoints except /health)
+    // Prod: 120 req/min
+    // Dev: 1200 req/min
+    globalMax: isProduction ? 120 : 1200,
+    globalWindowMs: 60 * 1000, // 1 minute
+
+    // All authenticated endpoints, per user
+    // Prod: 60 req/min
+    // Dev: 600 req/min
+    userMax: isProduction ? 60 : 600,
+    userWindowMs: 60 * 1000, // 1 minute
+
+    // Purchase verification (/api/purchases/verify), per user - calls Google Play
+    // Prod: 5 req/min
+    // Dev: 50 req/min
+    purchaseMax: isProduction ? 5 : 50,
+    purchaseWindowMs: 60 * 1000, // 1 minute
+
+    // AdMob SSV callback (/api/ads/ssv), per IP - unauthenticated, may fetch Google keys
+    // Prod: 60 req/min
+    // Dev: 600 req/min
+    ssvMax: isProduction ? 60 : 600,
+    ssvWindowMs: 60 * 1000, // 1 minute
   },
   monetization: {
     freeDailyDrawingLimit: parseIntEnv("FREE_DAILY_DRAWING_LIMIT", 2),

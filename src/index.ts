@@ -13,6 +13,10 @@ import {
   adRewardLimiter,
   redisClient,
   authLimiter,
+  globalLimiter,
+  userLimiter,
+  purchaseLimiter,
+  ssvLimiter,
 } from "./util/redisClient";
 import { readyMiddleware } from "./middleware/auth";
 import { FcmTokenBody } from "./types/FcmTokenRequest";
@@ -46,6 +50,7 @@ if (process.env.FIREBASE_CREDENTIALS) {
 const app = express();
 app.set("trust proxy", 1);
 app.use(helmet());
+app.use(globalLimiter);
 app.use(express.json());
 
 app.get("/health", async (_req, res) => {
@@ -61,7 +66,9 @@ app.get("/health", async (_req, res) => {
 });
 
 const port = process.env.PORT ? parseInt(process.env.PORT) : 8080;
-const requireAuth = readyMiddleware(authService);
+// JWT check first, then the per-user limit (needs req.userId).
+const requireAuth = express.Router();
+requireAuth.use(readyMiddleware(authService), userLimiter);
 
 const cleanupService = new CleanupService(pool, s3Client);
 cleanupService.startScheduler();
@@ -163,12 +170,12 @@ app.post("/api/ads/reward", requireAuth, adRewardLimiter, async (req, res) => {
   res.status(200).json({ message: "Ad reward granted.", quota });
 });
 
-app.get("/api/ads/ssv", async (req, res) => {
+app.get("/api/ads/ssv", ssvLimiter, async (req, res) => {
   await monetizationService.handleAdMobSsvCallback(req.originalUrl);
   res.status(200).json({ message: "SSV reward processed." });
 });
 
-app.post("/api/purchases/verify", requireAuth, async (req, res) => {
+app.post("/api/purchases/verify", requireAuth, purchaseLimiter, async (req, res) => {
   const userId = req.userId!;
   const { purchaseToken, productId } = req.body ?? {};
 
