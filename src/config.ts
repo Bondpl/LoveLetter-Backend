@@ -77,5 +77,8 @@ export const config = {
     // Shared secret for endpoints called by Cloud Scheduler (header x-internal-secret).
     // Empty = internal endpoints are disabled.
     secret: process.env.INTERNAL_API_SECRET || "",
+    // Secret in the Pub/Sub push URL (?token=...) for Google Play notifications.
+    // A push subscription cannot send custom headers. Empty = endpoint disabled.
+    playNotificationsSecret: process.env.PLAY_RTDN_SECRET || "",
   },
 };

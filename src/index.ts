@@ -19,7 +19,10 @@ import {
   ssvLimiter,
 } from "./util/redisClient";
 import { readyMiddleware } from "./middleware/auth";
-import { requireInternalSecret } from "./middleware/internalAuth";
+import {
+  requireInternalSecret,
+  requirePlayNotificationSecret,
+} from "./middleware/internalAuth";
 import { FcmTokenBody } from "./types/FcmTokenRequest";
 import "./types/Auth";
 import { CleanupService } from "./cleanup/CleanupService";
@@ -214,6 +217,17 @@ app.post(
   requireInternalSecret,
   async (_req, res) => {
     const result = await monetizationService.syncVoidedPurchases();
+    res.status(200).json(result);
+  },
+);
+
+// Google Play real-time developer notifications, pushed by Pub/Sub. A 2xx
+// acknowledges the message; an error makes Pub/Sub deliver it again.
+app.post(
+  "/internal/play-notifications",
+  requirePlayNotificationSecret,
+  async (req, res) => {
+    const result = await monetizationService.handlePlayNotification(req.body);
     res.status(200).json(result);
   },
 );

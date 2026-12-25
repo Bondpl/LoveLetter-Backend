@@ -1511,4 +1511,155 @@ describe("MonetizationService", () => {
       expect(error.status).toStrictEqual(503);
     });
   });
+
+  describe("handlePlayNotification", () => {
+    const OTHER_PACKAGE_NAME = "com.example.other";
+
+    const loggedEvents = (): Record<string, unknown>[] =>
+      (console.log as jest.Mock).mock.calls.map(([line]) =>
+        JSON.parse(line as string),
+      );
+
+    const pushBody = (notification: unknown) => ({
+      message: {
+        data: Buffer.from(JSON.stringify(notification)).toString("base64"),
+      },
+    });
+    const voidedNotification = (purchaseToken: unknown = VOIDED_TOKEN_1) =>
+      pushBody({
+        packageName: PACKAGE_NAME,
+        voidedPurchaseNotification: { purchaseToken },
+      });
+
+    test("When a voided purchase notification arrives then that purchase token is revoked", async () => {
+      // Arrange
+      const body = voidedNotification(VOIDED_TOKEN_1);
+
+      // Act
+      await service.handlePlayNotification(body);
+
+      // Assert
+      expect(mockRepository.revokeVoidedPurchase).toHaveBeenCalledWith(
+        VOIDED_TOKEN_1,
+      );
+    });
+
+    test("When the purchase is revoked then the status is revoked and both members get the push", async () => {
+      // Arrange
+      const body = voidedNotification();
+
+      // Act
+      const result = await service.handlePlayNotification(body);
+
+      // Assert
+      expect(result).toStrictEqual({ status: "revoked" });
+      expect(mockNotificationService.notifyProRevoked.mock.calls).toStrictEqual(
+        [
+          [USER_ID, PAIR_ID],
+          [PARTNER_ID, PAIR_ID],
+        ],
+      );
+    });
+
+    test("When the repository changed nothing then the status is unchanged and nobody is notified", async () => {
+      // Arrange
+      mockRepository.revokeVoidedPurchase.mockResolvedValue(null);
+      const body = voidedNotification();
+
+      // Act
+      const result = await service.handlePlayNotification(body);
+
+      // Assert
+      expect(result).toStrictEqual({ status: "unchanged" });
+      expect(mockNotificationService.notifyProRevoked).not.toHaveBeenCalled();
+    });
+
+    test("When a push fails then the purchase is still reported as revoked", async () => {
+      // Arrange
+      mockNotificationService.notifyProRevoked.mockRejectedValue(
+        new Error("fcm unavailable"),
+      );
+      const body = voidedNotification();
+
+      // Act
+      const result = await service.handlePlayNotification(body);
+
+      // Assert
+      expect(result).toStrictEqual({ status: "revoked" });
+    });
+
+    test("When the database fails then the error is thrown so that Pub/Sub delivers the message again", async () => {
+      // Arrange
+      mockRepository.revokeVoidedPurchase.mockRejectedValue(
+        new Error("database unavailable"),
+      );
+      const body = voidedNotification();
+
+      // Act
+      const error = await service.handlePlayNotification(body).catch((e) => e);
+
+      // Assert
+      expect(error.message).toStrictEqual("database unavailable");
+    });
+
+    test.each([
+      ["a test notification", pushBody({ packageName: PACKAGE_NAME, testNotification: { version: "1.0" } })],
+      ["another notification type", pushBody({ packageName: PACKAGE_NAME, oneTimeProductNotification: {} })],
+      ["a voided purchase without a token", pushBody({ packageName: PACKAGE_NAME, voidedPurchaseNotification: {} })],
+      ["a voided purchase with an empty token", voidedNotification("")],
+      ["a voided purchase with a non-text token", voidedNotification(42)],
+      ["a notification of another app", pushBody({ packageName: OTHER_PACKAGE_NAME, voidedPurchaseNotification: { purchaseToken: VOIDED_TOKEN_1 } })],
+      ["a body without a message", {}],
+      ["no body", undefined],
+      ["message data that is not base64 JSON", { message: { data: "%%%not-json%%%" } }],
+      ["message data that is JSON null", pushBody(null)],
+    ])(
+      "When the request is %s then it is ignored and nothing is revoked",
+      async (_label, body) => {
+        // Arrange
+        // (default mocks from beforeEach)
+
+        // Act
+        const result = await service.handlePlayNotification(body);
+
+        // Assert
+        expect(result).toStrictEqual({ status: "ignored" });
+        expect(mockRepository.revokeVoidedPurchase).not.toHaveBeenCalled();
+      },
+    );
+
+    test("When no package name is configured then a notification of any app is processed", async () => {
+      // Arrange
+      config.monetization.googlePlayPackageName = "";
+      const body = pushBody({
+        packageName: OTHER_PACKAGE_NAME,
+        voidedPurchaseNotification: { purchaseToken: VOIDED_TOKEN_1 },
+      });
+
+      // Act
+      const result = await service.handlePlayNotification(body);
+
+      // Assert
+      expect(result).toStrictEqual({ status: "revoked" });
+    });
+
+    test("When a purchase is revoked then the log has the pair but not the purchase token", async () => {
+      // Arrange
+      const body = voidedNotification(VOIDED_TOKEN_1);
+
+      // Act
+      await service.handlePlayNotification(body);
+
+      // Assert
+      expect(loggedEvents()).toStrictEqual([
+        {
+          severity: "INFO",
+          event: "purchase.voided",
+          source: "rtdn",
+          pairId: PAIR_ID,
+        },
+      ]);
+      expect(JSON.stringify(loggedEvents())).not.toContain(VOIDED_TOKEN_1);
+    });
+  });
 });

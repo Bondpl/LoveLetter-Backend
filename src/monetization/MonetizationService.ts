@@ -7,7 +7,7 @@ import { QuotaStatus, VerifyPurchaseResponse } from "../types/requests";
 import { AppError, ErrorCode } from "../util/appError";
 import { logEvent } from "../util/logger";
 import { QuotaCache } from "../util/redisClient";
-import { MonetizationRepository } from "./MonetizationRepository";
+import { MonetizationRepository, RevokedPro } from "./MonetizationRepository";
 
 const ADMOB_VERIFIER_KEYS_URL =
   "https://www.gstatic.com/admob/reward/verifier-keys.json";
@@ -41,6 +41,21 @@ interface GoogleProductPurchase {
 interface GoogleVoidedPurchasesPage {
   voidedPurchases?: Array<{ purchaseToken?: string }>;
   tokenPagination?: { nextPageToken?: string };
+}
+
+// Pub/Sub push body: the Play notification is base64 JSON in message.data.
+interface PubSubPushBody {
+  message?: { data?: unknown };
+}
+
+interface PlayDeveloperNotification {
+  packageName?: string;
+  testNotification?: unknown;
+  voidedPurchaseNotification?: { purchaseToken?: unknown };
+}
+
+export interface PlayNotificationResult {
+  status: "ignored" | "unchanged" | "revoked";
 }
 
 export interface VoidedSyncResult {
@@ -350,21 +365,8 @@ export class MonetizationService {
 
     for (const purchaseToken of purchaseTokens) {
       try {
-        const revoked =
-          await this.monetizationRepository.revokeVoidedPurchase(purchaseToken);
-        if (!revoked) continue;
-
-        result.revoked++;
-        // The database is already updated: a push failure must not undo it.
-        for (const userId of revoked.userIds) {
-          try {
-            await this.notificationService.notifyProRevoked(
-              userId,
-              revoked.pairId,
-            );
-          } catch (err) {
-            console.error("Failed to send PRO_REVOKED push:", err);
-          }
+        if (await this.revokePurchase(purchaseToken)) {
+          result.revoked++;
         }
       } catch (err) {
         // One bad purchase must not block the rest; the next run retries it.
@@ -374,6 +376,89 @@ export class MonetizationService {
     }
 
     return result;
+  }
+
+  /**
+   * Handles one Google Play real-time developer notification delivered by a
+   * Pub/Sub push subscription. Only voided purchase notifications change
+   * anything; everything else (including the test notification) is acknowledged
+   * and ignored, because a retry could never fix it.
+   * A database failure is rethrown so that Pub/Sub delivers the message again.
+   */
+  async handlePlayNotification(body: unknown): Promise<PlayNotificationResult> {
+    const notification = this.decodePlayNotification(body);
+    if (!notification) {
+      logEvent("warn", "play_notification.ignored", { reason: "undecodable" });
+      return { status: "ignored" };
+    }
+
+    const expectedPackage = config.monetization.googlePlayPackageName;
+    if (expectedPackage && notification.packageName !== expectedPackage) {
+      logEvent("warn", "play_notification.ignored", {
+        reason: "other_package",
+      });
+      return { status: "ignored" };
+    }
+
+    const purchaseToken = notification.voidedPurchaseNotification?.purchaseToken;
+    if (typeof purchaseToken !== "string" || purchaseToken === "") {
+      logEvent("info", "play_notification.ignored", {
+        reason: notification.testNotification ? "test" : "not_voided_purchase",
+      });
+      return { status: "ignored" };
+    }
+
+    const revoked = await this.revokePurchase(purchaseToken);
+    if (!revoked) {
+      logEvent("info", "purchase.void_unchanged", { source: "rtdn" });
+      return { status: "unchanged" };
+    }
+
+    logEvent("info", "purchase.voided", {
+      source: "rtdn",
+      pairId: revoked.pairId,
+    });
+    return { status: "revoked" };
+  }
+
+  private decodePlayNotification(
+    body: unknown,
+  ): PlayDeveloperNotification | null {
+    const data = (body as PubSubPushBody | null | undefined)?.message?.data;
+    if (typeof data !== "string") return null;
+
+    try {
+      const parsed: unknown = JSON.parse(
+        Buffer.from(data, "base64").toString("utf8"),
+      );
+      return parsed !== null && typeof parsed === "object"
+        ? (parsed as PlayDeveloperNotification)
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Voids the purchase in the database and tells both members of the pair.
+   * Returns null when nothing changed (see revokeVoidedPurchase).
+   */
+  private async revokePurchase(
+    purchaseToken: string,
+  ): Promise<RevokedPro | null> {
+    const revoked =
+      await this.monetizationRepository.revokeVoidedPurchase(purchaseToken);
+    if (!revoked) return null;
+
+    // The database is already updated: a push failure must not undo it.
+    for (const userId of revoked.userIds) {
+      try {
+        await this.notificationService.notifyProRevoked(userId, revoked.pairId);
+      } catch (err) {
+        console.error("Failed to send PRO_REVOKED push:", err);
+      }
+    }
+    return revoked;
   }
 
   private async fetchVoidedPurchaseTokens(): Promise<string[]> {
