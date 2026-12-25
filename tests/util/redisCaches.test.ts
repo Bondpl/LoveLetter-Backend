@@ -17,7 +17,6 @@ import { AsRedis, CreateMockRedis, MockRedis } from "../helper/redis.mock";
 
 const USER_ID = "user-0001";
 const ONE_HOUR_SECONDS = 60 * 60;
-const THREE_DAYS_SECONDS = 3 * 24 * 60 * 60;
 const DRAWING: Drawing = { imageUrl: "https://cdn.example/drawing.png", iv: "iv-1" };
 const TOKEN_VERSION = 7;
 
@@ -164,7 +163,7 @@ describe("TokenCache", () => {
       `jwtVersion:${USER_ID}`,
       JSON.stringify(TOKEN_VERSION),
       "EX",
-      THREE_DAYS_SECONDS,
+      ONE_HOUR_SECONDS,
     );
   });
 

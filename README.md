@@ -26,15 +26,15 @@ A lightweight, robust backend service designed to support the **LoveLetter Kotli
 
 ## Technology Stack
 
-| Technology             | Description                                     |
-| :--------------------- | :---------------------------------------------- |
-| **Runtime**            | Node.js (v20+) / `tsx`                          |
-| **Language**           | TypeScript (v5.7)                               |
-| **Framework**          | Express.js (v5.2)                               |
-| **Database**           | PostgreSQL (`pg` driver)                        |
-| **Cache & Limiter**    | Redis 7 (`ioredis`, `rate-limit-redis`)         |
+| Technology             | Description                                      |
+| :--------------------- | :----------------------------------------------- |
+| **Runtime**            | Node.js (v20+) / `tsx`                           |
+| **Language**           | TypeScript (v5.7)                                |
+| **Framework**          | Express.js (v5.2)                                |
+| **Database**           | PostgreSQL (`pg` driver)                         |
+| **Cache & Limiter**    | Redis 7 (`ioredis`, `rate-limit-redis`)          |
 | **Object Storage**     | AWS SDK v3 (`@aws-sdk/client-s3`, presigner)     |
-| **Push Notifications** | Firebase Admin SDK (FCM)                        |
+| **Push Notifications** | Firebase Admin SDK (FCM)                         |
 | **Authentication**     | JSON Web Tokens (`jsonwebtoken`) with versioning |
 
 ---
@@ -73,16 +73,16 @@ FIREBASE_CREDENTIALS={"type":"service_account","project_id":"...","private_key_i
 
 All protected endpoints require `Authorization: Bearer <JWT_TOKEN>`.
 
-| Method | Endpoint | Auth | Body / Params | Description |
-| :--- | :--- | :---: | :--- | :--- |
-| `POST` | `/api/auth/anonymous` | No | `{ publicKey }` | Creates user & returns pair code + JWT |
-| `POST` | `/api/pairs/join` | No | `{ pairCode, publicKey }` | Joins a pair & returns partner's public key |
-| `GET` | `/api/pairs/status` | Yes | — | Returns pairing status and partner public key |
-| `POST` | `/api/pairs/leave` | Yes | — | Leaves and deactivates current pair |
-| `POST` | `/api/drawings` | Yes | — | Generates S3 presigned upload URL *(limit: 6/min)* |
-| `POST` | `/api/drawings/confirm` | Yes | `{ filekey, iv }` | Confirms upload & notifies partner via FCM |
-| `GET` | `/api/drawings` | Yes | — | Returns latest partner drawing (`imageUrl`, `iv`) |
-| `POST` | `/api/fcm-token` | Yes | `{ fcmToken }` | Registers/updates FCM token for push notifications |
+| Method | Endpoint                | Auth | Body / Params             | Description                                        |
+| :----- | :---------------------- | :--: | :------------------------ | :------------------------------------------------- |
+| `POST` | `/api/auth/anonymous`   |  No  | `{ publicKey }`           | Creates user & returns pair code + JWT             |
+| `POST` | `/api/pairs/join`       |  No  | `{ pairCode, publicKey }` | Joins a pair & returns partner's public key        |
+| `GET`  | `/api/pairs/status`     | Yes  | —                         | Returns pairing status and partner public key      |
+| `POST` | `/api/pairs/leave`      | Yes  | —                         | Leaves and deactivates current pair                |
+| `POST` | `/api/drawings`         | Yes  | —                         | Generates S3 presigned upload URL                  |
+| `POST` | `/api/drawings/confirm` | Yes  | `{ filekey, iv }`         | Confirms upload & notifies partner via FCM         |
+| `GET`  | `/api/drawings`         | Yes  | —                         | Returns latest partner drawing (`imageUrl`, `iv`)  |
+| `POST` | `/api/fcm-token`        | Yes  | `{ fcmToken }`            | Registers/updates FCM token for push notifications |
 
 ---
 
@@ -99,6 +99,7 @@ All protected endpoints require `Authorization: Bearer <JWT_TOKEN>`.
 ### Local Setup
 
 1. **Install dependencies:**
+
    ```bash
    npm install
    ```
@@ -108,13 +109,14 @@ All protected endpoints require `Authorization: Bearer <JWT_TOKEN>`.
 
 3. **Run database migrations:**
    `database/init.sql` initializes a new (empty) database. The `migrate` service then runs every file from `database/migrations/` in name order on each start.
-   
 4. **Start in development mode (hot-reload):**
+
    ```bash
    npm run dev
    ```
 
 5. **Type-check:**
+
    ```bash
    npm run typecheck
    ```

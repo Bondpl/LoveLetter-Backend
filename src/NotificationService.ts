@@ -1,13 +1,16 @@
 import { getMessaging } from "firebase-admin/messaging";
 import { NotificationRepository } from "./notification/NotificationRepository";
+import { logEvent } from "./util/logger";
 
 export class NotificationService {
   constructor(private notificationRepository: NotificationRepository) {}
 
+  /** Sends one data push and logs the outcome. Never throws; returns whether FCM accepted it. */
   private async sendDataMessage(
+    userId: string,
     token: string,
     data: Record<string, string>,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const message = {
       data,
       token,
@@ -18,28 +21,51 @@ export class NotificationService {
 
     try {
       await getMessaging().send(message);
+      logEvent("info", "push.sent", { type: data.type, userId });
+      return true;
     } catch (error: any) {
-      console.error(`Failed to send push notification (${data.type}):`, error);
+      logEvent("error", "push.failed", {
+        type: data.type,
+        userId,
+        code: error?.code,
+        message: error?.message,
+      });
 
       if (
         error.code === "messaging/invalid-registration-token" ||
         error.code === "messaging/registration-token-not-registered"
       ) {
-        console.log(`Removing invalid token from DB: ${token}`);
+        logEvent("warn", "push.token_removed", { userId, code: error.code });
         try {
           await this.notificationRepository.removeFCMToken(token);
         } catch (dbErr) {
           console.error("Failed to remove invalid token from DB:", dbErr);
         }
       }
+      return false;
     }
   }
 
-  async notifyPartnerIfTokenExists(partnerId: string): Promise<void> {
-    const token = await this.getFCMToken(partnerId);
-    if (!token) return;
+  /** Looks up the user's FCM token and pushes to it; a missing token is logged, not silent. */
+  private async pushToUser(
+    userId: string,
+    data: Record<string, string>,
+  ): Promise<void> {
+    const token = await this.getFCMToken(userId);
+    if (!token) {
+      logEvent("warn", "push.skipped", {
+        type: data.type,
+        userId,
+        reason: "no_fcm_token",
+      });
+      return;
+    }
 
-    await this.sendDataMessage(token, {
+    await this.sendDataMessage(userId, token, data);
+  }
+
+  async notifyPartnerIfTokenExists(partnerId: string): Promise<void> {
+    await this.pushToUser(partnerId, {
       type: "NEW_DRAWING",
       title: "New Drawing",
       body: "Your partner sent you a drawing!",
@@ -51,10 +77,7 @@ export class NotificationService {
     pairId: string,
     partnerPublicKey: string,
   ): Promise<void> {
-    const token = await this.getFCMToken(partnerId);
-    if (!token) return;
-
-    await this.sendDataMessage(token, {
+    await this.pushToUser(partnerId, {
       type: "PAIR_CONNECTED",
       title: "LoveLetter",
       body: "Your partner has joined the pair!",
@@ -67,10 +90,7 @@ export class NotificationService {
     partnerId: string,
     pairId: string,
   ): Promise<void> {
-    const token = await this.getFCMToken(partnerId);
-    if (!token) return;
-
-    await this.sendDataMessage(token, {
+    await this.pushToUser(partnerId, {
       type: "PAIR_DISCONNECTED",
       title: "Pair Disconnected",
       body: "Your partner has left the pair.",
@@ -82,10 +102,7 @@ export class NotificationService {
     partnerId: string,
     pairId: string,
   ): Promise<void> {
-    const token = await this.getFCMToken(partnerId);
-    if (!token) return;
-
-    await this.sendDataMessage(token, {
+    await this.pushToUser(partnerId, {
       type: "PRO_UNLOCKED",
       title: "LoveLetter PRO",
       body: "Your partner unlocked LoveLetter PRO for both of you!",
@@ -94,10 +111,7 @@ export class NotificationService {
   }
 
   async notifyProRevoked(userId: string, pairId: string): Promise<void> {
-    const token = await this.getFCMToken(userId);
-    if (!token) return;
-
-    await this.sendDataMessage(token, {
+    await this.pushToUser(userId, {
       type: "PRO_REVOKED",
       title: "LoveLetter PRO",
       body: "LoveLetter PRO was removed because the purchase was refunded.",

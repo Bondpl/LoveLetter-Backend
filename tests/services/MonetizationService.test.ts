@@ -133,6 +133,7 @@ describe("MonetizationService", () => {
     jest.resetAllMocks();
     jest.useFakeTimers({ now: FROZEN_NOW_MS });
     jest.spyOn(console, "error").mockImplementation(() => {});
+    jest.spyOn(console, "log").mockImplementation(() => {});
     Object.assign(config.monetization, testConfig);
 
     keysStatus = 200;
@@ -914,6 +915,99 @@ describe("MonetizationService", () => {
         // Assert
         expect(result.isPro).toStrictEqual(true);
       });
+    });
+
+    describe("purchase logging", () => {
+      const loggedEvents = (): Record<string, unknown>[] =>
+        (console.log as jest.Mock).mock.calls.map(([line]) =>
+          JSON.parse(line as string),
+        );
+
+      test("When a purchase is verified with Google then purchase.activated is logged with the user id", async () => {
+        // Arrange
+        // (default mocks from beforeEach)
+
+        // Act
+        await service.verifyAndActivatePro(
+          USER_ID,
+          PURCHASE_TOKEN,
+          PRO_PRODUCT_ID,
+        );
+
+        // Assert
+        expect(loggedEvents()).toContainEqual({
+          severity: "INFO",
+          event: "purchase.activated",
+          userId: USER_ID,
+          pairId: PAIR_ID,
+          productId: PRO_PRODUCT_ID,
+          alreadyPro: false,
+          verified: true,
+        });
+      });
+
+      test("When the dev bypass accepts a purchase then purchase.activated is logged as a warning", async () => {
+        // Arrange
+        config.monetization.devAllowUnverifiedPurchases = true;
+
+        // Act
+        await service.verifyAndActivatePro(
+          USER_ID,
+          PURCHASE_TOKEN,
+          PRO_PRODUCT_ID,
+        );
+
+        // Assert
+        expect(loggedEvents()).toContainEqual(
+          expect.objectContaining({
+            severity: "WARN",
+            event: "purchase.activated",
+            verified: false,
+          }),
+        );
+      });
+
+      test("When a purchase is rejected then purchase.rejected is logged with the error code", async () => {
+        // Arrange
+        mockRepository.getActivePairForUser.mockResolvedValue(null);
+
+        // Act
+        await service
+          .verifyAndActivatePro(USER_ID, PURCHASE_TOKEN, PRO_PRODUCT_ID)
+          .catch(() => undefined);
+
+        // Assert
+        expect(loggedEvents()).toContainEqual({
+          severity: "WARN",
+          event: "purchase.rejected",
+          userId: USER_ID,
+          productId: PRO_PRODUCT_ID,
+          code: ErrorCode.NOT_IN_PAIR,
+          status: 403,
+          message: "User must be in an active pair to activate PRO",
+        });
+      });
+
+      test.each([
+        ["activated", true],
+        ["rejected", false],
+      ])(
+        "When a purchase is %s then the purchase token is not part of the log",
+        async (_label, hasPair) => {
+          // Arrange
+          if (!hasPair) {
+            mockRepository.getActivePairForUser.mockResolvedValue(null);
+          }
+
+          // Act
+          await service
+            .verifyAndActivatePro(USER_ID, PURCHASE_TOKEN, PRO_PRODUCT_ID)
+            .catch(() => undefined);
+
+          // Assert
+          expect(JSON.stringify(loggedEvents())).not.toContain(PURCHASE_TOKEN);
+        },
+      );
     });
 
     describe("when purchases are verified with Google Play", () => {

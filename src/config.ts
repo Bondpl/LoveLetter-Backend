@@ -17,9 +17,9 @@ export const config = {
     authWindowMs: 60 * 1000, // 1 minute
 
     // Drawing upload requests
-    // Prod: 3 req/min
+    // Prod: 10 req/min
     // Dev: 30 req/min
-    drawingMax: isProduction ? 3 : 30,
+    drawingMax: isProduction ? 10 : 30,
     drawingWindowMs: 60 * 1000, // 1 minute
 
     // Ad reward requests (/api/ads/reward)

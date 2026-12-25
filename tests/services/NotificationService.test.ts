@@ -285,6 +285,84 @@ describe("NotificationService", () => {
     });
   });
 
+  describe("push logging", () => {
+    const loggedEvents = (): Record<string, unknown>[] =>
+      (console.log as jest.Mock).mock.calls
+        .map(([line]) => JSON.parse(line as string));
+
+    test("When a push is sent then a push.sent event with the user id is logged", async () => {
+      // Arrange
+      // (default mocks from beforeEach)
+
+      // Act
+      await service.notifyPartnerIfTokenExists(PARTNER_ID);
+
+      // Assert
+      expect(loggedEvents()).toContainEqual({
+        severity: "INFO",
+        event: "push.sent",
+        type: "NEW_DRAWING",
+        userId: PARTNER_ID,
+      });
+    });
+
+    test("When the user has no token then a push.skipped warning is logged", async () => {
+      // Arrange
+      storedToken = null;
+
+      // Act
+      await service.notifyPartnerIfTokenExists(PARTNER_ID);
+
+      // Assert
+      expect(loggedEvents()).toContainEqual({
+        severity: "WARN",
+        event: "push.skipped",
+        type: "NEW_DRAWING",
+        userId: PARTNER_ID,
+        reason: "no_fcm_token",
+      });
+    });
+
+    test("When FCM fails then a push.failed error with the FCM code is logged", async () => {
+      // Arrange
+      mockSend.mockRejectedValue(
+        Object.assign(new Error("fcm unavailable"), { code: "messaging/internal-error" }),
+      );
+
+      // Act
+      await service.notifyPartnerIfTokenExists(PARTNER_ID);
+
+      // Assert
+      expect(loggedEvents()).toContainEqual({
+        severity: "ERROR",
+        event: "push.failed",
+        type: "NEW_DRAWING",
+        userId: PARTNER_ID,
+        code: "messaging/internal-error",
+        message: "fcm unavailable",
+      });
+    });
+
+    test("When FCM rejects the token then push.token_removed is logged without the token", async () => {
+      // Arrange
+      mockSend.mockRejectedValue(
+        Object.assign(new Error("bad token"), { code: INVALID_TOKEN_CODES[0] }),
+      );
+
+      // Act
+      await service.notifyPartnerIfTokenExists(PARTNER_ID);
+
+      // Assert
+      expect(loggedEvents()).toContainEqual({
+        severity: "WARN",
+        event: "push.token_removed",
+        userId: PARTNER_ID,
+        code: INVALID_TOKEN_CODES[0],
+      });
+      expect(JSON.stringify(loggedEvents())).not.toContain(FCM_TOKEN);
+    });
+  });
+
   describe("saveFCMToken", () => {
     test("When token is saved then it is detached from other users", async () => {
       // Arrange

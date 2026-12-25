@@ -5,6 +5,7 @@ import { config } from "../config";
 import { NotificationService } from "../NotificationService";
 import { QuotaStatus, VerifyPurchaseResponse } from "../types/requests";
 import { AppError, ErrorCode } from "../util/appError";
+import { logEvent } from "../util/logger";
 import { QuotaCache } from "../util/redisClient";
 import { MonetizationRepository } from "./MonetizationRepository";
 
@@ -249,6 +250,28 @@ export class MonetizationService {
     purchaseToken: string,
     productId: string,
   ): Promise<VerifyPurchaseResponse> {
+    try {
+      return await this.activatePro(userId, purchaseToken, productId);
+    } catch (err) {
+      if (err instanceof AppError) {
+        // Expected rejections (wrong product, not paired, Google says no): visible, but not errors.
+        logEvent(err.status >= 500 ? "error" : "warn", "purchase.rejected", {
+          userId,
+          productId: productId.trim(),
+          code: err.code,
+          status: err.status,
+          message: err.message,
+        });
+      }
+      throw err;
+    }
+  }
+
+  private async activatePro(
+    userId: string,
+    purchaseToken: string,
+    productId: string,
+  ): Promise<VerifyPurchaseResponse> {
     const trimmedToken = purchaseToken.trim();
     const trimmedProductId = productId.trim();
 
@@ -282,6 +305,16 @@ export class MonetizationService {
       trimmedToken,
       userId,
     );
+
+    // Never log the purchase token. verified=false means the dev bypass accepted it.
+    const verified = !config.monetization.devAllowUnverifiedPurchases;
+    logEvent(verified ? "info" : "warn", "purchase.activated", {
+      userId,
+      pairId: pair.pairId,
+      productId: trimmedProductId,
+      alreadyPro: pair.isPro,
+      verified,
+    });
 
     // pair.isPro is the state before activation: re-verifying must not push again.
     if (pair.partnerId && !pair.isPro) {

@@ -155,7 +155,7 @@ export class TokenCache {
 
   async setTokenVersion(userId: string, version: number) {
     const key = this.getTokenVersionKey(userId);
-    await this.redis.set(key, JSON.stringify(version), "EX", 259200);
+    await this.redis.set(key, JSON.stringify(version), "EX", 3600);
   }
 
   async clearTokenVersion(userId: string): Promise<void> {
