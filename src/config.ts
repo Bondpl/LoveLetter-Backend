@@ -67,6 +67,12 @@ export const config = {
       Math.max(1, parseIntEnv("VOIDED_PURCHASES_LOOKBACK_DAYS", 7)),
     ),
   },
+  redis: {
+    // Namespaces every Redis key (e.g. "dev" or "prod"), so environments that
+    // share one Redis cannot read or count against each other's data.
+    // Empty = keys are stored without a prefix.
+    keyPrefix: process.env.REDIS_KEY_PREFIX || "",
+  },
   internal: {
     // Shared secret for endpoints called by Cloud Scheduler (header x-internal-secret).
     // Empty = internal endpoints are disabled.

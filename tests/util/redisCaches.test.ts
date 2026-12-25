@@ -12,7 +12,13 @@ jest.mock("rate-limit-redis", () => ({
 }));
 
 import { Drawing } from "../../src/types/Drawing";
-import { DrawingCache, TokenCache } from "../../src/util/redisClient";
+import { config } from "../../src/config";
+import {
+  DrawingCache,
+  QuotaCache,
+  TokenCache,
+  redisKey,
+} from "../../src/util/redisClient";
 import { AsRedis, CreateMockRedis, MockRedis } from "../helper/redis.mock";
 
 const USER_ID = "user-0001";
@@ -176,5 +182,111 @@ describe("TokenCache", () => {
 
     // Assert
     expect(mockRedis.del).toHaveBeenCalledWith(`jwtVersion:${USER_ID}`);
+  });
+});
+
+describe("Redis key prefix", () => {
+  const ENVIRONMENT_PREFIX = "dev";
+  const COOLDOWN_SEC = 20;
+  const TRANSACTION_ID = "transaction-0001";
+  const originalPrefix = config.redis.keyPrefix;
+  let mockRedis: MockRedis;
+
+  beforeEach(() => {
+    jest.resetAllMocks();
+
+    mockRedis = CreateMockRedis();
+    mockRedis.get.mockResolvedValue(null);
+    mockRedis.set.mockResolvedValue("OK");
+    mockRedis.del.mockResolvedValue(1);
+
+    config.redis.keyPrefix = ENVIRONMENT_PREFIX;
+  });
+
+  afterEach(() => {
+    config.redis.keyPrefix = originalPrefix;
+  });
+
+  test("When a prefix is configured then it is put in front of the key", () => {
+    // Arrange
+    const key = `latest_drawing:${USER_ID}`;
+
+    // Act
+    const result = redisKey(key);
+
+    // Assert
+    expect(result).toStrictEqual(`${ENVIRONMENT_PREFIX}:${key}`);
+  });
+
+  test("When no prefix is configured then the key is unchanged", () => {
+    // Arrange
+    config.redis.keyPrefix = "";
+    const key = `latest_drawing:${USER_ID}`;
+
+    // Act
+    const result = redisKey(key);
+
+    // Assert
+    expect(result).toStrictEqual(key);
+  });
+
+  test("When a drawing is read then the key carries the prefix", async () => {
+    // Arrange
+    const cache = new DrawingCache(AsRedis(mockRedis));
+
+    // Act
+    await cache.getLatestDrawing(USER_ID);
+
+    // Assert
+    expect(mockRedis.get).toHaveBeenCalledWith(
+      `${ENVIRONMENT_PREFIX}:latest_drawing:${USER_ID}`,
+    );
+  });
+
+  test("When a token version is read then the key carries the prefix", async () => {
+    // Arrange
+    const cache = new TokenCache(AsRedis(mockRedis));
+
+    // Act
+    await cache.getTokenVersion(USER_ID);
+
+    // Assert
+    expect(mockRedis.get).toHaveBeenCalledWith(
+      `${ENVIRONMENT_PREFIX}:jwtVersion:${USER_ID}`,
+    );
+  });
+
+  test("When an ad cooldown is claimed then the key carries the prefix", async () => {
+    // Arrange
+    const cache = new QuotaCache(AsRedis(mockRedis));
+
+    // Act
+    await cache.claimAdCooldown(USER_ID, COOLDOWN_SEC);
+
+    // Assert
+    expect(mockRedis.set).toHaveBeenCalledWith(
+      `${ENVIRONMENT_PREFIX}:quota:ad_cooldown:${USER_ID}`,
+      "1",
+      "EX",
+      COOLDOWN_SEC,
+      "NX",
+    );
+  });
+
+  test("When an SSV transaction is claimed then the key carries the prefix", async () => {
+    // Arrange
+    const cache = new QuotaCache(AsRedis(mockRedis));
+
+    // Act
+    await cache.claimSsvTransaction(TRANSACTION_ID);
+
+    // Assert
+    expect(mockRedis.set).toHaveBeenCalledWith(
+      `${ENVIRONMENT_PREFIX}:quota:ssv_tx:${TRANSACTION_ID}`,
+      "1",
+      "EX",
+      expect.any(Number),
+      "NX",
+    );
   });
 });

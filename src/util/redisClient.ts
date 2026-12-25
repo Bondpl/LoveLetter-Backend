@@ -11,11 +11,17 @@ export const redisClient = new Redis(
 redisClient.on("connect", () => console.log("Redis connected"));
 redisClient.on("error", (err) => console.log("Redis Client Error", err));
 
+// Adds the environment prefix (REDIS_KEY_PREFIX) to every key this app writes.
+export function redisKey(key: string): string {
+  const prefix = config.redis.keyPrefix;
+  return prefix ? `${prefix}:${key}` : key;
+}
+
 // Every limiter needs its own prefix: with the shared default prefix, limiters
 // keyed by the same userId would count against one another.
 function createRedisStore(prefix: string) {
   return new RedisStore({
-    prefix: `rl:${prefix}:`,
+    prefix: redisKey(`rl:${prefix}:`),
     sendCommand: (...args: string[]) =>
       redisClient.call(args[0]!, ...args.slice(1)) as any,
   });
@@ -118,7 +124,7 @@ export class DrawingCache {
   constructor(private redis: Redis) {}
 
   private getPartnerDrawingKey(userId: string): string {
-    return `latest_drawing:${userId}`;
+    return redisKey(`latest_drawing:${userId}`);
   }
 
   async getLatestDrawing(userId: string): Promise<Drawing | null> {
@@ -141,7 +147,7 @@ export class DrawingCache {
 export class TokenCache {
   constructor(private redis: Redis) {}
   private getTokenVersionKey(userId: string): string {
-    return `jwtVersion:${userId}`;
+    return redisKey(`jwtVersion:${userId}`);
   }
 
   async getTokenVersion(userId: string) {
@@ -200,7 +206,7 @@ export class QuotaCache {
   async claimAdCooldown(userId: string, cooldownSec: number): Promise<boolean> {
     if (cooldownSec <= 0) return true;
     const res = await this.redis.set(
-      `quota:ad_cooldown:${userId}`,
+      redisKey(`quota:ad_cooldown:${userId}`),
       "1",
       "EX",
       cooldownSec,
@@ -210,12 +216,12 @@ export class QuotaCache {
   }
 
   async releaseAdCooldown(userId: string): Promise<void> {
-    await this.redis.del(`quota:ad_cooldown:${userId}`);
+    await this.redis.del(redisKey(`quota:ad_cooldown:${userId}`));
   }
 
   async claimSsvTransaction(transactionId: string): Promise<boolean> {
     const res = await this.redis.set(
-      `quota:ssv_tx:${transactionId}`,
+      redisKey(`quota:ssv_tx:${transactionId}`),
       "1",
       "EX",
       QuotaCache.SSV_TX_TTL_SEC,
