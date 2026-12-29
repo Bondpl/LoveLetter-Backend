@@ -219,6 +219,10 @@ export class QuotaCache {
     await this.redis.del(redisKey(`quota:ad_cooldown:${userId}`));
   }
 
+  async releaseSsvTransaction(transactionId: string): Promise<void> {
+    await this.redis.del(redisKey(`quota:ssv_tx:${transactionId}`));
+  }
+
   async claimSsvTransaction(transactionId: string): Promise<boolean> {
     const res = await this.redis.set(
       redisKey(`quota:ssv_tx:${transactionId}`),

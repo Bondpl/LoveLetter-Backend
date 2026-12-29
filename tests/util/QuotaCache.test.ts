@@ -140,6 +140,21 @@ describe("QuotaCache", () => {
     });
   });
 
+  describe("releaseSsvTransaction", () => {
+    test("When the transaction is released then its key is deleted", async () => {
+      // Arrange
+      // (default mocks from beforeEach)
+
+      // Act
+      await cache.releaseSsvTransaction(TRANSACTION_ID);
+
+      // Assert
+      expect(mockRedis.del).toHaveBeenCalledWith(
+        `quota:ssv_tx:${TRANSACTION_ID}`,
+      );
+    });
+  });
+
   describe("claimSsvTransaction", () => {
     test("When the transaction is new then it is claimed", async () => {
       // Arrange

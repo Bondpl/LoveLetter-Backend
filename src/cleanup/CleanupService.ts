@@ -34,8 +34,9 @@ export class CleanupService {
       const maxAttempts = 3;
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         try {
-          await this.cleanupPairs();
+          // Drawings first: a disbanded pair is deleted only once it has none
           await this.cleanupDrawings();
+          await this.cleanupPairs();
           await this.cleanupOrphanedUsers();
           break;
         } catch (err: any) {

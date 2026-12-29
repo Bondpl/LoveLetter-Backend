@@ -9,6 +9,7 @@
     "typecheck": "tsc --noEmit",
     "test:unit": "jest",
     "test:coverage": "jest --coverage",
+    "test:integration": "jest --config jest.integration.config.cjs",
     "cleanup": "tsx --env-file=.env.local src/cleanup/cleanupDrawings.ts"
   },
   "private": true,
