@@ -253,11 +253,17 @@ export class MonetizationService {
       Math.min(10, parseInt(rawAmount || "1", 10) || 1),
     );
 
-    await this.monetizationRepository.grantAdReward(
-      userId,
-      amount,
-      config.monetization.maxDailyAdRewards,
-    );
+    try {
+      await this.monetizationRepository.grantAdReward(
+        userId,
+        amount,
+        config.monetization.maxDailyAdRewards,
+      );
+    } catch (err) {
+      // Let Google's retry grant the reward.
+      await this.quotaCache.releaseSsvTransaction(transactionId);
+      throw err;
+    }
   }
 
   async verifyAndActivatePro(

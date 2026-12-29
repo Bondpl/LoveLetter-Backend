@@ -621,6 +621,22 @@ describe("MonetizationService", () => {
       );
     });
 
+    test("When granting the reward fails then the transaction is released for a retry", async () => {
+      // Arrange
+      const databaseError = new Error("db down");
+      mockRepository.grantAdReward.mockRejectedValue(databaseError);
+      const url = buildSsvUrl();
+
+      // Act
+      const error = await service.handleAdMobSsvCallback(url).catch((e) => e);
+
+      // Assert
+      expect(error).toStrictEqual(databaseError);
+      expect(mockQuotaCache.releaseSsvTransaction).toHaveBeenCalledWith(
+        TRANSACTION_ID,
+      );
+    });
+
     test("When the url has no signature then VALIDATION_ERROR with status 400 is thrown", async () => {
       // Arrange
       const url = "/api/ads/ssv?custom_data=user-0001&transaction_id=t1";

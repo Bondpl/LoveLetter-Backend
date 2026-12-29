@@ -6,4 +6,5 @@ export const CreateMockQuotaCache = (): jest.Mocked<QuotaCache> =>
     claimAdCooldown: jest.fn(),
     releaseAdCooldown: jest.fn(),
     claimSsvTransaction: jest.fn(),
+    releaseSsvTransaction: jest.fn(),
   }) as unknown as jest.Mocked<QuotaCache>;
