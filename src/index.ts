@@ -6,24 +6,27 @@ import express, {
 } from "express";
 import helmet from "helmet";
 import { initializeApp, cert } from "firebase-admin/app";
-import { DrawingRepository } from "./drawing/DrawingRepository";
 import { pool } from "./util/dataBaseConnector";
 import { s3Client } from "./util/s3Client";
 import {
   drawingLimiter,
-  DrawingCache,
+  adRewardLimiter,
   redisClient,
-  TokenCache,
   authLimiter,
+  globalLimiter,
+  userLimiter,
+  purchaseLimiter,
+  ssvLimiter,
 } from "./util/redisClient";
 import { readyMiddleware } from "./middleware/auth";
+import {
+  requireInternalSecret,
+  requirePlayNotificationSecret,
+} from "./middleware/internalAuth";
 import { FcmTokenBody } from "./types/FcmTokenRequest";
 import "./types/Auth";
-import { NotificationService } from "./NotificationService";
-import { DrawingService } from "./drawing/DrawingService";
-import { AuthRepository } from "./auth/AuthRepository";
-import { AuthService } from "./auth/AuthService";
 import { CleanupService } from "./cleanup/CleanupService";
+import { authService, drawingService, monetizationService } from "./container";
 import { AppError, ErrorCode } from "./util/appError";
 import { config } from "./config";
 
@@ -51,6 +54,7 @@ if (process.env.FIREBASE_CREDENTIALS) {
 const app = express();
 app.set("trust proxy", 1);
 app.use(helmet());
+app.use(globalLimiter);
 app.use(express.json());
 
 app.get("/health", async (_req, res) => {
@@ -65,30 +69,12 @@ app.get("/health", async (_req, res) => {
   }
 });
 
-const drawingCache = new DrawingCache(redisClient);
-const tokenCache = new TokenCache(redisClient);
 const port = process.env.PORT ? parseInt(process.env.PORT) : 8080;
-
-const drawingRepository = new DrawingRepository(pool, s3Client);
-const notificationService = new NotificationService(pool);
-
-const drawingService = new DrawingService(
-  drawingRepository,
-  notificationService,
-  drawingCache,
-);
-
-const authRepository = new AuthRepository(pool);
-const authService = new AuthService(
-  authRepository,
-  tokenCache,
-  notificationService,
-  drawingCache,
-);
-const requireAuth = readyMiddleware(authService);
+// JWT check first, then the per-user limit (needs req.userId).
+const requireAuth = express.Router();
+requireAuth.use(readyMiddleware(authService), userLimiter);
 
 const cleanupService = new CleanupService(pool, s3Client);
-cleanupService.startScheduler();
 
 app.post("/api/auth/anonymous", authLimiter, async (req, res) => {
   const { publicKey } = req.body ?? {};
@@ -149,8 +135,12 @@ app.post("/api/drawings/confirm", requireAuth, async (req, res) => {
     throw new AppError(ErrorCode.VALIDATION_ERROR, "iv is required", 400);
   }
 
-  await drawingService.confirmUploadDrawingAndNotify(senderId, filekey, iv);
-  res.status(200).json({ message: "Upload confirmed." });
+  const quota = await drawingService.confirmUploadDrawingAndNotify(
+    senderId,
+    filekey,
+    iv,
+  );
+  res.status(200).json({ message: "Upload confirmed.", quota });
 });
 
 app.get("/api/drawings", requireAuth, async (req, res) => {
@@ -169,6 +159,88 @@ app.post("/api/fcm-token", requireAuth, async (req, res) => {
 
   await drawingService.saveFcmToken({ userId, token: fcmToken });
   res.status(200).json({ message: "FCM token saved successfully" });
+});
+
+app.get("/api/quota", requireAuth, async (req, res) => {
+  const userId = req.userId!;
+  const quota = await monetizationService.getUserQuota(userId);
+  res.status(200).json(quota);
+});
+
+app.post("/api/ads/reward", requireAuth, adRewardLimiter, async (req, res) => {
+  const userId = req.userId!;
+  const quota = await monetizationService.claimClientAdReward(userId);
+  res.status(200).json({ message: "Ad reward granted.", quota });
+});
+
+app.get("/api/ads/ssv", ssvLimiter, async (req, res) => {
+  await monetizationService.handleAdMobSsvCallback(req.originalUrl);
+  res.status(200).json({ message: "SSV reward processed." });
+});
+
+app.post(
+  "/api/purchases/verify",
+  requireAuth,
+  purchaseLimiter,
+  async (req, res) => {
+    const userId = req.userId!;
+    const { purchaseToken, productId } = req.body ?? {};
+
+    if (!purchaseToken || typeof purchaseToken !== "string") {
+      throw new AppError(
+        ErrorCode.VALIDATION_ERROR,
+        "purchaseToken is required",
+        400,
+      );
+    }
+    if (!productId || typeof productId !== "string") {
+      throw new AppError(
+        ErrorCode.VALIDATION_ERROR,
+        "productId is required",
+        400,
+      );
+    }
+
+    const result = await monetizationService.verifyAndActivatePro(
+      userId,
+      purchaseToken,
+      productId,
+    );
+    res.status(200).json(result);
+  },
+);
+
+// Called by Cloud Scheduler (wakes Cloud Run from zero). The work must finish
+// before the response: after it the instance may be put to sleep.
+app.post(
+  "/internal/voided-purchases/sync",
+  requireInternalSecret,
+  async (_req, res) => {
+    const result = await monetizationService.syncVoidedPurchases();
+    res.status(200).json(result);
+  },
+);
+
+// Google Play real-time developer notifications, pushed by Pub/Sub. A 2xx
+// acknowledges the message; an error makes Pub/Sub deliver it again.
+app.post(
+  "/internal/play-notifications",
+  requirePlayNotificationSecret,
+  async (req, res) => {
+    const result = await monetizationService.handlePlayNotification(req.body);
+    res.status(200).json(result);
+  },
+);
+
+// Cleanup on a real schedule instead of relying on the in-process timer, which
+// only fires while a Cloud Run instance happens to be alive. Awaited on purpose.
+app.post("/internal/cleanup", requireInternalSecret, async (_req, res) => {
+  const outcome = await cleanupService.runCleanup();
+  if (outcome === "failed") {
+    // 5xx makes Cloud Scheduler retry; the cleanup itself is idempotent.
+    throw new AppError(ErrorCode.INTERNAL_ERROR, "Cleanup failed", 500);
+  }
+  res.status(200).json({ status: outcome });
 });
 
 app.use((err: any, req: Request, res: Response, next: NextFunction) => {
@@ -204,10 +276,9 @@ app.use((err: any, req: Request, res: Response, next: NextFunction) => {
 
   if (status >= 500) {
     console.error(`[${new Date().toISOString()}] Internal Server Error:`, err);
-    const message =
-      config.isProduction
-        ? "Internal server error"
-        : err.message || "Internal server error";
+    const message = config.isProduction
+      ? "Internal server error"
+      : err.message || "Internal server error";
     return res.status(status).json({
       code: ErrorCode.INTERNAL_ERROR,
       error: message,

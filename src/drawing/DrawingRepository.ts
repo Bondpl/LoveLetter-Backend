@@ -1,4 +1,4 @@
-import { Pool } from "pg";
+import { Pool, PoolClient } from "pg";
 import {
   S3Client,
   PutObjectCommand,
@@ -9,6 +9,7 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { SignedUrl } from "../types/SignedUrl";
 import { Drawing } from "../types/Drawing";
 import { AppError, ErrorCode } from "../util/appError";
+import { withTransaction } from "../util/dataBaseConnector";
 import { s3Client as defaultS3Client } from "../util/s3Client";
 
 const MAX_DRAWING_SIZE_BYTES = process.env.MAX_DRAWING_SIZE_BYTES
@@ -58,7 +59,8 @@ export class DrawingRepository {
     senderId: string,
     fileKey: string,
     iv: string,
-  ): Promise<{ partnerId: string }> {
+    beforeInsert?: (tx: PoolClient) => Promise<void>,
+  ): Promise<{ partnerId: string; alreadyConfirmed: boolean }> {
     const pairResult = await this.pool.query(
       `SELECT id, user1_id, user2_id FROM pairs WHERE (user1_id = $1 OR user2_id = $1) AND user2_id IS NOT NULL AND is_active = TRUE LIMIT 1`,
       [senderId],
@@ -134,13 +136,30 @@ export class DrawingRepository {
       ? `${process.env.S3_ENDPOINT}/${process.env.S3_BUCKET_NAME}/${fileKey}`
       : `https://${process.env.S3_BUCKET_NAME}.s3.${process.env.S3_REGION || "us-east-1"}.amazonaws.com/${fileKey}`;
 
-    await this.pool.query(
-      `INSERT INTO drawings(pair_id, sender_id, image_url, expires_at, iv)                                    
-       VALUES($1, $2, $3, NOW() + INTERVAL '3 days', $4)`,
-      [pairId, senderId, permanentImageUrl, iv],
-    );
+    // beforeInsert and the insert commit or roll back together.
+    const alreadyConfirmed = await withTransaction(async (tx) => {
+      // Parallel confirmations of the same file wait here for each other.
+      await tx.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [fileKey]);
 
-    return { partnerId };
+      const existing = await tx.query(
+        `SELECT 1 FROM drawings WHERE pair_id = $1 AND image_url = $2 LIMIT 1`,
+        [pairId, permanentImageUrl],
+      );
+      if (existing.rows.length > 0) return true;
+
+      if (beforeInsert) {
+        await beforeInsert(tx);
+      }
+
+      await tx.query(
+        `INSERT INTO drawings(pair_id, sender_id, image_url, expires_at, iv)
+         VALUES($1, $2, $3, NOW() + INTERVAL '3 days', $4)`,
+        [pairId, senderId, permanentImageUrl, iv],
+      );
+      return false;
+    });
+
+    return { partnerId, alreadyConfirmed };
   }
 
   async getLatestDrawing(myUserId: string): Promise<Drawing | null> {

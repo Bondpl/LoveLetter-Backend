@@ -3,6 +3,8 @@ import { S3Client, DeleteObjectsCommand } from "@aws-sdk/client-s3";
 
 const DEFAULT_INTERVAL_MS = 12 * 60 * 60 * 1000; // 12 hours
 
+export type CleanupOutcome = "completed" | "skipped" | "failed";
+
 export class CleanupService {
   private intervalTimer: NodeJS.Timeout | null = null;
   private isCleaning = false;
@@ -12,12 +14,17 @@ export class CleanupService {
     private s3Client: S3Client,
   ) {}
 
-  async runCleanup(): Promise<void> {
+  /**
+   * Runs one cleanup pass. Errors are logged, not thrown, so the in-process
+   * timer never crashes; the outcome is returned for callers that need it
+   * (the Cloud Scheduler endpoint turns "failed" into a retryable 500).
+   */
+  async runCleanup(): Promise<CleanupOutcome> {
     if (this.isCleaning) {
       console.log(
         "[Cleanup] Previous cleanup task still in progress. Skipping.",
       );
-      return;
+      return "skipped";
     }
 
     this.isCleaning = true;
@@ -52,11 +59,13 @@ export class CleanupService {
       console.log(
         `[Cleanup] ================= END (completed in ${durationMs}ms) =================`,
       );
+      return "completed";
     } catch (error) {
       console.error(
         "[Cleanup] Error during automated cleanup execution:",
         error,
       );
+      return "failed";
     } finally {
       this.isCleaning = false;
     }
