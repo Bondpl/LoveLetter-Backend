@@ -338,6 +338,19 @@ describe("AuthRepository", () => {
       // Assert
       expect(result).toStrictEqual(TOKEN_VERSION);
     });
+
+    test("When user does not exist then TOKEN_REVOKED with status 401 is thrown", async () => {
+      // Arrange
+      mockPool.query.mockResolvedValue(CreateQueryResult([]));
+
+      // Act
+      const error = await repository
+        .getTokenVersion(DEFAULT_USER1_ID)
+        .catch((e) => e);
+
+      // Assert
+      expect(error).toMatchObject({ code: "TOKEN_REVOKED", status: 401 });
+    });
   });
 
   describe("incrementTokenVersion", () => {

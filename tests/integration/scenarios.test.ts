@@ -252,6 +252,18 @@ describe("two pairs using the app", () => {
     await expect(sendDrawing(celina, "iv")).resolves.toBeDefined();
   });
 
+  test("When the account no longer exists then its token is revoked", async () => {
+    // Arrange
+    await pool.query("DELETE FROM users WHERE id = $1", [anna.id]);
+    await redisClient.flushdb();
+
+    // Act
+    const code = await checkJwt(anna);
+
+    // Assert
+    expect(code).toStrictEqual(ErrorCode.TOKEN_REVOKED);
+  });
+
   test("When a phone starts a new account then pushes for the old one stop reaching it", async () => {
     // Arrange
     const fresh = await auth.createAnonymousUser("key-new");

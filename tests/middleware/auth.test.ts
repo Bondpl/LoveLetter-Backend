@@ -216,6 +216,21 @@ describe("readyMiddleware", () => {
     expect(mockNext).toHaveBeenCalledWith(lookupError);
   });
 
+  test("When the token version lookup fails with an unexpected error then it is passed on and not turned into 401", async () => {
+    // Arrange
+    const lookupError = new Error("database timeout");
+    mockAuthService.getTokenVersion.mockRejectedValue(lookupError);
+    const request = createRequest(
+      `Bearer ${signToken({ userId: USER_ID, tokenVersion: TOKEN_VERSION })}`,
+    );
+
+    // Act
+    await middleware(request, response, mockNext as NextFunction);
+
+    // Assert
+    expect(mockNext).toHaveBeenCalledWith(lookupError);
+  });
+
   test("When the token version lookup fails with an unexpected error then the user id is not set on the request", async () => {
     // Arrange
     mockAuthService.getTokenVersion.mockRejectedValue(new Error("redis down"));

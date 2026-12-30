@@ -1,5 +1,6 @@
 import { Pool, PoolClient } from "pg";
 import { PairRow } from "../types/requests";
+import { AppError, ErrorCode } from "../util/appError";
 
 export class AuthRepository {
   private pool: Pool;
@@ -100,6 +101,14 @@ export class AuthRepository {
       "SELECT token_version FROM users WHERE id = $1",
       [userId],
     );
+
+    if (result.rows.length === 0) {
+      throw new AppError(
+        ErrorCode.TOKEN_REVOKED,
+        "Token has been revoked or user doesn't exist",
+        401,
+      );
+    }
 
     return result.rows[0].token_version;
   }
