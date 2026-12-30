@@ -76,8 +76,15 @@ requireAuth.use(readyMiddleware(authService), userLimiter);
 
 const cleanupService = new CleanupService(pool, s3Client);
 
+function requireDeviceId(deviceId: unknown): string {
+  if (typeof deviceId !== "string" || !deviceId.trim() || deviceId.length > 128) {
+    throw new AppError(ErrorCode.VALIDATION_ERROR, "deviceId is required", 400);
+  }
+  return deviceId.trim();
+}
+
 app.post("/api/auth/anonymous", authLimiter, async (req, res) => {
-  const { publicKey } = req.body ?? {};
+  const { publicKey, deviceId } = req.body ?? {};
   if (!publicKey) {
     throw new AppError(
       ErrorCode.VALIDATION_ERROR,
@@ -85,12 +92,15 @@ app.post("/api/auth/anonymous", authLimiter, async (req, res) => {
       400,
     );
   }
-  const result = await authService.createAnonymousUser(publicKey);
+  const result = await authService.createAnonymousUser(
+    publicKey,
+    requireDeviceId(deviceId),
+  );
   res.status(200).json(result);
 });
 
 app.post("/api/pairs/join", authLimiter, async (req, res) => {
-  const { pairCode, publicKey } = req.body ?? {};
+  const { pairCode, publicKey, deviceId } = req.body ?? {};
   if (!publicKey) {
     throw new AppError(
       ErrorCode.VALIDATION_ERROR,
@@ -102,7 +112,11 @@ app.post("/api/pairs/join", authLimiter, async (req, res) => {
     throw new AppError(ErrorCode.VALIDATION_ERROR, "pairCode is required", 400);
   }
 
-  const result = await authService.joinPairWithCode(pairCode, publicKey);
+  const result = await authService.joinPairWithCode(
+    pairCode,
+    publicKey,
+    requireDeviceId(deviceId),
+  );
   res.status(200).json(result);
 });
 

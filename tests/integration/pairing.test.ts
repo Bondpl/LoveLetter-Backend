@@ -26,12 +26,12 @@ describe("pairing and devices", () => {
 
   test("When two people use the same code at once then only one joins", async () => {
     // Arrange
-    const { pairCode } = await service.createAnonymousUser("key-1");
+    const { pairCode } = await service.createAnonymousUser("key-1", "device-1");
 
     // Act
     const results = await Promise.allSettled([
-      service.joinPairWithCode(pairCode, "key-2"),
-      service.joinPairWithCode(pairCode, "key-3"),
+      service.joinPairWithCode(pairCode, "key-2", "device-2"),
+      service.joinPairWithCode(pairCode, "key-3", "device-3"),
     ]);
 
     // Assert

@@ -58,13 +58,14 @@ export class MonetizationRepository {
     const result = await db.query(
       `SELECT
          CASE
-           WHEN u.daily_sends_date = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::DATE
-           THEN u.daily_sends_count
+           WHEN d.daily_sends_date = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::DATE
+           THEN d.daily_sends_count
            ELSE 0
          END AS daily_free_used,
-         u.ad_credits,
+         d.ad_credits,
          COALESCE(p.is_pro, FALSE) AS is_pro
        FROM users u
+       JOIN device_quota d ON d.device_hash = u.device_hash
        LEFT JOIN pairs p
          ON (p.user1_id = u.id OR p.user2_id = u.id) AND p.is_active = TRUE
        WHERE u.id = $1
@@ -90,7 +91,7 @@ export class MonetizationRepository {
     db: Pool | PoolClient = this.pool,
   ): Promise<boolean> {
     const result = await db.query(
-      `UPDATE users
+      `UPDATE device_quota
        SET
          daily_sends_count = CASE
            WHEN (CASE WHEN daily_sends_date = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::DATE THEN daily_sends_count ELSE 0 END) < $2
@@ -103,12 +104,12 @@ export class MonetizationRepository {
            THEN ad_credits
            ELSE ad_credits - 1
          END
-       WHERE id = $1
+       WHERE device_hash = (SELECT device_hash FROM users WHERE id = $1)
          AND (
            (CASE WHEN daily_sends_date = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::DATE THEN daily_sends_count ELSE 0 END) < $2
            OR ad_credits > 0
          )
-       RETURNING id`,
+       RETURNING device_hash`,
       [userId, dailyLimit],
     );
 
@@ -121,14 +122,14 @@ export class MonetizationRepository {
     maxDailyRewards: number,
   ): Promise<boolean> {
     const result = await this.pool.query(
-      `UPDATE users
+      `UPDATE device_quota
        SET
          daily_ad_rewards_count = (CASE WHEN daily_ad_rewards_date = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::DATE THEN daily_ad_rewards_count ELSE 0 END) + $2,
          daily_ad_rewards_date = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::DATE,
          ad_credits = ad_credits + $2
-       WHERE id = $1
+       WHERE device_hash = (SELECT device_hash FROM users WHERE id = $1)
          AND (CASE WHEN daily_ad_rewards_date = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::DATE THEN daily_ad_rewards_count ELSE 0 END) + $2 <= $3
-       RETURNING id`,
+       RETURNING device_hash`,
       [userId, amount, maxDailyRewards],
     );
 

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 jest.mock("../../src/util/dataBaseConnector", () => ({
   withTransaction: jest.fn(),
 }));
@@ -42,6 +43,8 @@ const mockTx = {} as PoolClient;
 
 const createDatabaseError = (code: string): Error =>
   Object.assign(new Error(`database error ${code}`), { code });
+
+const DEVICE_ID = "android-id";
 
 describe("AuthService", () => {
   let service: AuthService;
@@ -91,7 +94,7 @@ describe("AuthService", () => {
       // (default mocks from beforeEach)
 
       // Act
-      const result = await service.createAnonymousUser(PUBLIC_KEY);
+      const result = await service.createAnonymousUser(PUBLIC_KEY, DEVICE_ID);
 
       // Assert
       expect(result).toStrictEqual({
@@ -106,7 +109,7 @@ describe("AuthService", () => {
       // (default mocks from beforeEach)
 
       // Act
-      const result = await service.createAnonymousUser(PUBLIC_KEY);
+      const result = await service.createAnonymousUser(PUBLIC_KEY, DEVICE_ID);
 
       // Assert
       expect(jwt.verify(result.token, JWT_SECRET)).toStrictEqual(
@@ -122,11 +125,12 @@ describe("AuthService", () => {
       // (default mocks from beforeEach)
 
       // Act
-      await service.createAnonymousUser(PUBLIC_KEY);
+      await service.createAnonymousUser(PUBLIC_KEY, DEVICE_ID);
 
       // Assert
       expect(mockAuthRepository.createUser).toHaveBeenCalledWith(
         PUBLIC_KEY,
+        createHash("sha256").update(DEVICE_ID).digest("hex"),
         mockTx,
       );
     });
@@ -136,7 +140,7 @@ describe("AuthService", () => {
       // (default mocks from beforeEach)
 
       // Act
-      const result = await service.createAnonymousUser(PUBLIC_KEY);
+      const result = await service.createAnonymousUser(PUBLIC_KEY, DEVICE_ID);
 
       // Assert
       expect(mockAuthRepository.createPair).toHaveBeenCalledWith(
@@ -151,7 +155,7 @@ describe("AuthService", () => {
       // (default mocks from beforeEach)
 
       // Act
-      await service.createAnonymousUser(PUBLIC_KEY);
+      await service.createAnonymousUser(PUBLIC_KEY, DEVICE_ID);
 
       // Assert
       expect(mockAuthRepository.cleanupExpiredPairs).toHaveBeenCalledWith(
@@ -171,7 +175,7 @@ describe("AuthService", () => {
       });
 
       // Act
-      const result = await service.createAnonymousUser(PUBLIC_KEY);
+      const result = await service.createAnonymousUser(PUBLIC_KEY, DEVICE_ID);
 
       // Assert
       expect(result).toStrictEqual({
@@ -187,7 +191,7 @@ describe("AuthService", () => {
       mockAuthRepository.createPair.mockRejectedValue(databaseError);
 
       // Act
-      const error = await service.createAnonymousUser(PUBLIC_KEY).catch((e) => e);
+      const error = await service.createAnonymousUser(PUBLIC_KEY, DEVICE_ID).catch((e) => e);
 
       // Assert
       expect(error).toStrictEqual(databaseError);
@@ -198,7 +202,7 @@ describe("AuthService", () => {
       delete process.env.JWT_SECRET;
 
       // Act
-      const error = await service.createAnonymousUser(PUBLIC_KEY).catch((e) => e);
+      const error = await service.createAnonymousUser(PUBLIC_KEY, DEVICE_ID).catch((e) => e);
 
       // Assert
       expect(error.code).toStrictEqual(ErrorCode.INTERNAL_ERROR);
@@ -226,7 +230,7 @@ describe("AuthService", () => {
       // (default mocks from beforeEach)
 
       // Act
-      const result = await service.joinPairWithCode(DEFAULT_PAIR_CODE, PUBLIC_KEY);
+      const result = await service.joinPairWithCode(DEFAULT_PAIR_CODE, PUBLIC_KEY, DEVICE_ID);
 
       // Assert
       expect(result).toStrictEqual({
@@ -242,7 +246,7 @@ describe("AuthService", () => {
       // (default mocks from beforeEach)
 
       // Act
-      const result = await service.joinPairWithCode(DEFAULT_PAIR_CODE, PUBLIC_KEY);
+      const result = await service.joinPairWithCode(DEFAULT_PAIR_CODE, PUBLIC_KEY, DEVICE_ID);
 
       // Assert
       expect(jwt.verify(result.token, JWT_SECRET)).toStrictEqual(
@@ -259,7 +263,7 @@ describe("AuthService", () => {
       const pairCode = rawPairCode as unknown as string;
 
       // Act
-      const result = await service.joinPairWithCode(pairCode, PUBLIC_KEY);
+      const result = await service.joinPairWithCode(pairCode, PUBLIC_KEY, DEVICE_ID);
 
       // Assert
       expect(result.pairId).toStrictEqual(DEFAULT_PAIR_ID);
@@ -271,7 +275,7 @@ describe("AuthService", () => {
 
       // Act
       const error = await service
-        .joinPairWithCode(unknownPairCode, PUBLIC_KEY)
+        .joinPairWithCode(unknownPairCode, PUBLIC_KEY, DEVICE_ID)
         .catch((e) => e);
 
       // Assert
@@ -285,7 +289,7 @@ describe("AuthService", () => {
 
       // Act
       const error = await service
-        .joinPairWithCode(DEFAULT_PAIR_CODE, PUBLIC_KEY)
+        .joinPairWithCode(DEFAULT_PAIR_CODE, PUBLIC_KEY, DEVICE_ID)
         .catch((e) => e);
 
       // Assert
@@ -299,7 +303,7 @@ describe("AuthService", () => {
 
       // Act
       const error = await service
-        .joinPairWithCode(DEFAULT_PAIR_CODE, PUBLIC_KEY)
+        .joinPairWithCode(DEFAULT_PAIR_CODE, PUBLIC_KEY, DEVICE_ID)
         .catch((e) => e);
 
       // Assert
@@ -312,7 +316,7 @@ describe("AuthService", () => {
       // (default mocks from beforeEach)
 
       // Act
-      await service.joinPairWithCode(DEFAULT_PAIR_CODE, PUBLIC_KEY);
+      await service.joinPairWithCode(DEFAULT_PAIR_CODE, PUBLIC_KEY, DEVICE_ID);
 
       // Assert
       expect(mockNotificationService.notifyPartnerJoined).toHaveBeenCalledWith(
@@ -327,7 +331,7 @@ describe("AuthService", () => {
       mockAuthRepository.joinPair.mockResolvedValue(false);
 
       // Act
-      await service.joinPairWithCode(DEFAULT_PAIR_CODE, PUBLIC_KEY).catch((e) => e);
+      await service.joinPairWithCode(DEFAULT_PAIR_CODE, PUBLIC_KEY, DEVICE_ID).catch((e) => e);
 
       // Assert
       expect(mockNotificationService.notifyPartnerJoined).not.toHaveBeenCalled();
@@ -340,7 +344,7 @@ describe("AuthService", () => {
       );
 
       // Act
-      const result = await service.joinPairWithCode(DEFAULT_PAIR_CODE, PUBLIC_KEY);
+      const result = await service.joinPairWithCode(DEFAULT_PAIR_CODE, PUBLIC_KEY, DEVICE_ID);
 
       // Assert
       expect(result.userId).toStrictEqual(NEW_USER_ID);

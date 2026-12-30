@@ -4,7 +4,7 @@ import { redisClient } from "../../src/util/redisClient";
 export { pool, redisClient };
 
 export async function resetState(): Promise<void> {
-  await pool.query("TRUNCATE users, pairs, drawings, purchases CASCADE");
+  await pool.query("TRUNCATE users, pairs, drawings, purchases, device_quota CASCADE");
   await redisClient.flushdb();
 }
 
@@ -17,8 +17,12 @@ export async function insertUser(
   overrides: { createdHoursAgo?: number } = {},
 ): Promise<string> {
   const result = await pool.query(
-    `INSERT INTO users (public_key, created_at)
-     VALUES ('public-key', NOW() - make_interval(hours => $1))
+    `WITH quota AS (
+       INSERT INTO device_quota (device_hash) VALUES (gen_random_uuid()::text)
+       RETURNING device_hash
+     )
+     INSERT INTO users (public_key, device_hash, created_at)
+     SELECT 'public-key', device_hash, NOW() - make_interval(hours => $1) FROM quota
      RETURNING id`,
     [overrides.createdHoursAgo ?? 0],
   );
@@ -51,6 +55,14 @@ export async function insertPair(
 
 export async function getUser(userId: string) {
   const result = await pool.query("SELECT * FROM users WHERE id = $1", [userId]);
+  return result.rows[0];
+}
+
+export async function getQuota(userId: string) {
+  const result = await pool.query(
+    "SELECT d.* FROM device_quota d JOIN users u USING (device_hash) WHERE u.id = $1",
+    [userId],
+  );
   return result.rows[0];
 }
 
