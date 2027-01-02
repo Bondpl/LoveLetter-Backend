@@ -13,6 +13,7 @@ import { ErrorCode } from "../../src/util/appError";
 import { DrawingCache, QuotaCache, TokenCache } from "../../src/util/redisClient";
 import {
   closeConnections,
+  getQuota,
   getUser,
   pool,
   redisClient,
@@ -62,9 +63,13 @@ interface Person {
 
 // Two people on two phones, paired the way the app does it
 async function createPair(first: string, second: string): Promise<[Person, Person]> {
-  const owner = await auth.createAnonymousUser(`key-${first}`);
+  const owner = await auth.createAnonymousUser(`key-${first}`, `id-${first}`);
   await notifications.saveFCMToken(owner.userId, `phone-${first}`);
-  const guest = await auth.joinPairWithCode(owner.pairCode, `key-${second}`);
+  const guest = await auth.joinPairWithCode(
+    owner.pairCode,
+    `key-${second}`,
+    `id-${second}`,
+  );
   await notifications.saveFCMToken(guest.userId, `phone-${second}`);
   return [
     { id: owner.userId, jwt: owner.token, device: `phone-${first}` },
@@ -174,7 +179,7 @@ describe("two pairs using the app", () => {
 
     // Assert
     expect(await selectIds("drawings")).toHaveLength(1);
-    expect((await getUser(anna.id)).daily_sends_count).toStrictEqual(1);
+    expect((await getQuota(anna.id)).daily_sends_count).toStrictEqual(1);
     expect(pushes()).toStrictEqual([`NEW_DRAWING -> ${bartek.device}`]);
   });
 
@@ -208,7 +213,7 @@ describe("two pairs using the app", () => {
 
     // Assert
     expect(error.code).toStrictEqual(ErrorCode.FILE_NOT_FOUND);
-    expect((await getUser(anna.id)).daily_sends_count).toStrictEqual(0);
+    expect((await getQuota(anna.id)).daily_sends_count).toStrictEqual(0);
   });
 
   // KNOWN LIMITATION: the file name is only the pair id and the millisecond.
@@ -252,9 +257,38 @@ describe("two pairs using the app", () => {
     await expect(sendDrawing(celina, "iv")).resolves.toBeDefined();
   });
 
+  test("When people leave and pair again then the used limit stays", async () => {
+    // Arrange
+    await sendDrawing(anna, "1");
+    await sendDrawing(anna, "2");
+    await auth.leavePair(anna.id);
+
+    // Act
+    const [annaAgain, bartekAgain] = await createPair("anna", "bartek");
+
+    // Assert
+    expect(annaAgain.id).not.toStrictEqual(anna.id);
+    await expect(sendDrawing(annaAgain, "3")).rejects.toMatchObject({
+      code: ErrorCode.QUOTA_EXCEEDED,
+    });
+    await expect(sendDrawing(bartekAgain, "1")).resolves.toBeDefined();
+  });
+
+  test("When the account no longer exists then its token is revoked", async () => {
+    // Arrange
+    await pool.query("DELETE FROM users WHERE id = $1", [anna.id]);
+    await redisClient.flushdb();
+
+    // Act
+    const code = await checkJwt(anna);
+
+    // Assert
+    expect(code).toStrictEqual(ErrorCode.TOKEN_REVOKED);
+  });
+
   test("When a phone starts a new account then pushes for the old one stop reaching it", async () => {
     // Arrange
-    const fresh = await auth.createAnonymousUser("key-new");
+    const fresh = await auth.createAnonymousUser("key-new", "id-anna");
 
     // Act
     await notifications.saveFCMToken(fresh.userId, anna.device);

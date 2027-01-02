@@ -1,5 +1,6 @@
 import { Pool, PoolClient } from "pg";
 import { PairRow } from "../types/requests";
+import { AppError, ErrorCode } from "../util/appError";
 
 export class AuthRepository {
   private pool: Pool;
@@ -8,11 +9,19 @@ export class AuthRepository {
     this.pool = pool;
   }
 
-  async createUser(publicKey: string, client?: PoolClient): Promise<string> {
+  async createUser(
+    publicKey: string,
+    deviceHash: string,
+    client?: PoolClient,
+  ): Promise<string> {
     const executor = client ?? this.pool;
     const result = await executor.query(
-      `INSERT INTO users (public_key) VALUES ($1) RETURNING id`,
-      [publicKey],
+      // A phone seen before keeps its quota row, with everything used so far
+      `WITH quota AS (
+         INSERT INTO device_quota (device_hash) VALUES ($2) ON CONFLICT DO NOTHING
+       )
+       INSERT INTO users (public_key, device_hash) VALUES ($1, $2) RETURNING id`,
+      [publicKey, deviceHash],
     );
     return result.rows[0].id;
   }
@@ -100,6 +109,14 @@ export class AuthRepository {
       "SELECT token_version FROM users WHERE id = $1",
       [userId],
     );
+
+    if (result.rows.length === 0) {
+      throw new AppError(
+        ErrorCode.TOKEN_REVOKED,
+        "Token has been revoked or user doesn't exist",
+        401,
+      );
+    }
 
     return result.rows[0].token_version;
   }

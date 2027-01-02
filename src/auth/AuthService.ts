@@ -20,6 +20,11 @@ export class AuthService {
     return randomDigits.toString();
   }
 
+  // The raw ANDROID_ID is never stored
+  private hashDeviceId(deviceId: string): string {
+    return crypto.createHash("sha256").update(deviceId).digest("hex");
+  }
+
   private async generateJwtToken(userId: string): Promise<string> {
     const secret = process.env.JWT_SECRET;
     if (!secret) {
@@ -33,8 +38,12 @@ export class AuthService {
     return jwt.sign({ userId, tokenVersion }, secret, { expiresIn: "10y" });
   }
 
-  async createAnonymousUser(publicKey: string): Promise<AnonymousAuthResponse> {
+  async createAnonymousUser(
+    publicKey: string,
+    deviceId: string,
+  ): Promise<AnonymousAuthResponse> {
     const maxAttempts = 5;
+    const deviceHash = this.hashDeviceId(deviceId);
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       const pairCode = this.generatePairCode();
@@ -43,7 +52,11 @@ export class AuthService {
         const userId = await withTransaction(async (tx) => {
           await this.authRepository.cleanupExpiredPairs(tx);
 
-          const id = await this.authRepository.createUser(publicKey, tx);
+          const id = await this.authRepository.createUser(
+            publicKey,
+            deviceHash,
+            tx,
+          );
           await this.authRepository.createPair(id, pairCode, tx);
           return id;
         });
@@ -76,6 +89,7 @@ export class AuthService {
   async joinPairWithCode(
     pairCode: string,
     publicKey: string,
+    deviceId: string,
   ): Promise<JoinPairResponse> {
     const pairCodeStr = String(pairCode).trim();
     const pair = await this.authRepository.findPairByCode(pairCodeStr);
@@ -97,7 +111,11 @@ export class AuthService {
     }
 
     const userId = await withTransaction(async (tx) => {
-      const newUserId = await this.authRepository.createUser(publicKey, tx);
+      const newUserId = await this.authRepository.createUser(
+        publicKey,
+        this.hashDeviceId(deviceId),
+        tx,
+      );
 
       const joinedSuccessfully = await this.authRepository.joinPair(
         pair.id,

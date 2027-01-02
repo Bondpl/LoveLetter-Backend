@@ -38,7 +38,7 @@ describe("AuthRepository", () => {
     const callsWithClient: Array<
       [string, (target: AuthRepository, client?: ReturnType<typeof AsPoolClient>) => Promise<unknown>]
     > = [
-      ["createUser", (target, client) => target.createUser(PUBLIC_KEY, client)],
+      ["createUser", (target, client) => target.createUser(PUBLIC_KEY, "device-hash", client)],
       [
         "createPair",
         (target, client) =>
@@ -98,23 +98,23 @@ describe("AuthRepository", () => {
       mockPool.query.mockResolvedValue(CreateQueryResult([{ id: DEFAULT_USER1_ID }]));
 
       // Act
-      const result = await repository.createUser(PUBLIC_KEY);
+      const result = await repository.createUser(PUBLIC_KEY, "device-hash");
 
       // Assert
       expect(result).toStrictEqual(DEFAULT_USER1_ID);
     });
 
-    test("When user is created then the public key is stored", async () => {
+    test("When user is created then the public key and the device are stored", async () => {
       // Arrange
       mockPool.query.mockResolvedValue(CreateQueryResult([{ id: DEFAULT_USER1_ID }]));
 
       // Act
-      await repository.createUser(PUBLIC_KEY);
+      await repository.createUser(PUBLIC_KEY, "device-hash");
 
       // Assert
       expect(mockPool.query).toHaveBeenCalledWith(
         expect.stringContaining("INSERT INTO users"),
-        [PUBLIC_KEY],
+        [PUBLIC_KEY, "device-hash"],
       );
     });
   });
@@ -337,6 +337,19 @@ describe("AuthRepository", () => {
 
       // Assert
       expect(result).toStrictEqual(TOKEN_VERSION);
+    });
+
+    test("When user does not exist then TOKEN_REVOKED with status 401 is thrown", async () => {
+      // Arrange
+      mockPool.query.mockResolvedValue(CreateQueryResult([]));
+
+      // Act
+      const error = await repository
+        .getTokenVersion(DEFAULT_USER1_ID)
+        .catch((e) => e);
+
+      // Assert
+      expect(error).toMatchObject({ code: "TOKEN_REVOKED", status: 401 });
     });
   });
 

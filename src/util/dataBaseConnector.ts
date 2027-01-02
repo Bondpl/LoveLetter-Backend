@@ -12,7 +12,7 @@ const isRemoteDb =
 
 export const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
-  ssl: isRemoteDb ? { rejectUnauthorized: false } : false,
+  ssl: isRemoteDb ? { rejectUnauthorized: true } : false,
   max: 10,
   idleTimeoutMillis: 5000,
   connectionTimeoutMillis: 15000,

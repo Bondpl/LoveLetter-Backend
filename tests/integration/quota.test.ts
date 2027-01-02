@@ -6,7 +6,7 @@ import { QuotaCache } from "../../src/util/redisClient";
 import { CreateMockNotificationService } from "../helper/notification-service.mock";
 import {
   closeConnections,
-  getUser,
+  getQuota,
   insertPair,
   insertUser,
   pool,
@@ -45,7 +45,7 @@ describe("drawing quota", () => {
 
     // Assert
     expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(2);
-    expect((await getUser(userId)).daily_sends_count).toStrictEqual(2);
+    expect((await getQuota(userId)).daily_sends_count).toStrictEqual(2);
   });
 
   test("When the free limit is used up then an ad credit pays for the send", async () => {
@@ -60,15 +60,15 @@ describe("drawing quota", () => {
 
     // Assert
     expect(error.code).toStrictEqual(ErrorCode.QUOTA_EXCEEDED);
-    expect((await getUser(userId)).ad_credits).toStrictEqual(0);
+    expect((await getQuota(userId)).ad_credits).toStrictEqual(0);
   });
 
   test("When the last send was yesterday then the free limit is available again", async () => {
     // Arrange
     await pool.query(
-      `UPDATE users SET daily_sends_count = 2,
+      `UPDATE device_quota SET daily_sends_count = 2,
          daily_sends_date = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::DATE - 1
-       WHERE id = $1`,
+       WHERE device_hash = (SELECT device_hash FROM users WHERE id = $1)`,
       [userId],
     );
 
@@ -76,7 +76,7 @@ describe("drawing quota", () => {
     await send(userId);
 
     // Assert
-    expect((await getUser(userId)).daily_sends_count).toStrictEqual(1);
+    expect((await getQuota(userId)).daily_sends_count).toStrictEqual(1);
   });
 
   test("When ad rewards race for the daily limit then only the limit is granted", async () => {
@@ -90,6 +90,6 @@ describe("drawing quota", () => {
 
     // Assert
     expect(results.filter(Boolean)).toHaveLength(3);
-    expect((await getUser(userId)).ad_credits).toStrictEqual(3);
+    expect((await getQuota(userId)).ad_credits).toStrictEqual(3);
   });
 });

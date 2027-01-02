@@ -266,7 +266,7 @@ describe("MonetizationRepository", () => {
 
       // Assert
       expect(mockPool.query).toHaveBeenCalledWith(
-        expect.stringContaining("UPDATE users"),
+        expect.stringContaining("UPDATE device_quota"),
         [DEFAULT_USER1_ID, DAILY_LIMIT],
       );
     });
@@ -305,7 +305,7 @@ describe("MonetizationRepository", () => {
 
       // Assert
       expect(mockPool.query).toHaveBeenCalledWith(
-        expect.stringContaining("UPDATE users"),
+        expect.stringContaining("UPDATE device_quota"),
         [DEFAULT_USER1_ID, REWARD_AMOUNT, MAX_DAILY_REWARDS],
       );
     });

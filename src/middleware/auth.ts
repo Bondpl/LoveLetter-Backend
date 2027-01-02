@@ -32,9 +32,20 @@ export const readyMiddleware = (authService: AuthService) => {
         );
       }
 
+      let decoded: JwtPayload;
       try {
-        const decoded = jwt.verify(token, secret) as unknown as JwtPayload;
+        decoded = jwt.verify(token, secret) as unknown as JwtPayload;
+      } catch {
+        return next(
+          new AppError(
+            ErrorCode.UNAUTHORIZED,
+            "Invalid or expired JWT token",
+            401,
+          ),
+        );
+      }
 
+      try {
         const currentTokenVersion = await authService.getTokenVersion(
           decoded.userId,
         );
@@ -52,16 +63,9 @@ export const readyMiddleware = (authService: AuthService) => {
         req.userId = decoded.userId;
         return next();
       } catch (err) {
-        if (err instanceof AppError) {
-          return next(err);
-        }
-        return next(
-          new AppError(
-            ErrorCode.UNAUTHORIZED,
-            "Invalid or expired JWT token",
-            401,
-          ),
-        );
+        // A database or Redis failure must not look like a bad token: the app
+        // deletes its keys on 401. The error handler logs it and answers 500.
+        return next(err);
       }
     } else {
       return next(
